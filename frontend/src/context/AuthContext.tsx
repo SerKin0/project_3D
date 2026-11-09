@@ -1,0 +1,77 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
+import { authApi } from '../api/client'
+import type { Me, Role } from '../types'
+
+interface AuthContextValue {
+  me: Me | null
+  loading: boolean
+  refresh: () => Promise<Me | null>
+  loginDemo: (role: Role) => Promise<Me>
+  logout: () => Promise<void>
+}
+
+const AuthContext = createContext<AuthContextValue | null>(null)
+
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const [me, setMe] = useState<Me | null>(null)
+  const [loading, setLoading] = useState(true)
+
+  const refresh = useCallback(async (): Promise<Me | null> => {
+    try {
+      const data = await authApi.me()
+      setMe(data)
+      return data
+    } catch {
+      setMe(null)
+      return null
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void refresh()
+  }, [refresh])
+
+  const loginDemo = useCallback(async (role: Role) => {
+    const data = await authApi.demo(role)
+    setMe(data)
+    return data
+  }, [])
+
+  const logout = useCallback(async () => {
+    try {
+      await authApi.logout()
+    } finally {
+      setMe(null)
+    }
+  }, [])
+
+  const value = useMemo(
+    () => ({ me, loading, refresh, loginDemo, logout }),
+    [me, loading, refresh, loginDemo, logout],
+  )
+
+  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
+}
+
+export function useAuth(): AuthContextValue {
+  const context = useContext(AuthContext)
+  if (!context) throw new Error('useAuth must be used inside AuthProvider')
+  return context
+}
+
+export function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0) return '??'
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[1][0]).toUpperCase()
+}

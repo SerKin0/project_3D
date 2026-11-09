@@ -1,0 +1,579 @@
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
+import { Link, useLocation, useParams } from 'react-router-dom'
+import { adminApi, filesApi, formatApiError, ordersApi, printersApi } from '../../api/client'
+import { useAuth } from '../../context/AuthContext'
+import {
+  formatCredits,
+  formatDate,
+  formatDimensions,
+  formatDuration,
+  formatFileSize,
+  formatWeight,
+  plural,
+} from '../../data/labels'
+import { FALLBACK_CATALOG } from '../../data/materials'
+import type { OrderDetail as OrderDetailType, OrderStatus, Printer } from '../../types'
+import { PageHeader } from '../../components/ui/PageHeader'
+import { ErrorBanner, Spinner } from '../../components/ui/Feedback'
+import { BillingBadge, StatusBadge, statusLabel } from '../../components/ui/StatusBadge'
+import { useToast } from '../../components/ui/Toast'
+import {
+  CheckIcon,
+  DownloadIcon,
+  InfoIcon,
+  PrinterIcon,
+  RotateIcon,
+  ShieldIcon,
+  TrashIcon,
+  WeightIcon,
+  ClockIcon,
+  CoinsIcon,
+} from '../../components/ui/icons'
+
+const STATUS_OPTIONS: OrderStatus[] = ['new', 'accepted', 'printing', 'done', 'rejected', 'cancelled']
+
+const ModelViewer = lazy(() =>
+  import('../../components/model-viewer/ModelViewer').then((module) => ({ default: module.ModelViewer })),
+)
+
+function materialLabel(code: string): string {
+  return FALLBACK_CATALOG.materials.find((material) => material.code === code)?.label ?? code
+}
+
+function colorLabel(code: string): string {
+  return FALLBACK_CATALOG.colors.find((color) => color.code === code)?.label ?? code
+}
+
+function qualityLabel(code: string): string {
+  return FALLBACK_CATALOG.qualities.find((quality) => quality.code === code)?.label ?? code
+}
+
+export function OrderDetail() {
+  const { id } = useParams()
+  const orderId = Number(id)
+  const location = useLocation()
+  const { me } = useAuth()
+  const { push } = useToast()
+
+  const [order, setOrder] = useState<OrderDetailType | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [activeFileId, setActiveFileId] = useState<number | null>(null)
+  const [showCreated, setShowCreated] = useState(
+    Boolean((location.state as { created?: boolean } | null)?.created),
+  )
+
+  const [printers, setPrinters] = useState<Printer[]>([])
+  const [statusDraft, setStatusDraft] = useState<OrderStatus>('new')
+  const [printerDraft, setPrinterDraft] = useState<number | null>(null)
+  const [priceDraft, setPriceDraft] = useState('')
+  const [adminNote, setAdminNote] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const isAdmin = me?.user.role === 'admin'
+
+  const syncDrafts = useCallback((data: OrderDetailType) => {
+    setStatusDraft(data.status)
+    setPrinterDraft(data.printer?.id ?? null)
+    setPriceDraft(String(data.price_credits))
+    setAdminNote(data.admin_note ?? '')
+  }, [])
+
+  const load = useCallback(async () => {
+    if (!Number.isFinite(orderId)) {
+      setError('Некорректный номер заявки')
+      setLoading(false)
+      return
+    }
+    setLoading(true)
+    setError('')
+    try {
+      const data = await ordersApi.get(orderId)
+      setOrder(data)
+      setActiveFileId(data.files[0]?.id ?? null)
+      syncDrafts(data)
+    } catch (failure) {
+      setError(formatApiError(failure))
+    } finally {
+      setLoading(false)
+    }
+  }, [orderId, syncDrafts])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  useEffect(() => {
+    if (!isAdmin) return
+    printersApi
+      .list(true)
+      .then(setPrinters)
+      .catch(() => undefined)
+  }, [isAdmin])
+
+  const activeFile = useMemo(
+    () => order?.files.find((file) => file.id === activeFileId) ?? order?.files[0] ?? null,
+    [order, activeFileId],
+  )
+
+  const cancelOrder = async () => {
+    if (!order) return
+    if (!window.confirm(`Отменить заявку ${order.number}?`)) return
+    try {
+      const updated = await ordersApi.cancel(order.id)
+      setOrder(updated)
+      syncDrafts(updated)
+      push('Заявка отменена', 'info')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    }
+  }
+
+  const applyAdmin = async (patch: Parameters<typeof adminApi.updateOrder>[1]) => {
+    if (!order) return
+    setSaving(true)
+    try {
+      const updated = await adminApi.updateOrder(order.id, patch)
+      setOrder(updated)
+      syncDrafts(updated)
+      push('Заявка обновлена', 'success')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const saveAdmin = async () => {
+    if (!order) return
+    const patch: Parameters<typeof adminApi.updateOrder>[1] = {}
+    if (statusDraft !== order.status) patch.status = statusDraft
+    if (adminNote !== order.admin_note) patch.admin_note = adminNote
+    if (printerDraft !== (order.printer?.id ?? null)) patch.printer_id = printerDraft
+    const parsedPrice = Number(priceDraft)
+    if (priceDraft !== '' && Number.isFinite(parsedPrice) && parsedPrice !== order.price_credits) {
+      patch.price_credits = parsedPrice
+    }
+    if (Object.keys(patch).length === 0) {
+      push('Изменений нет', 'info')
+      return
+    }
+    await applyAdmin(patch)
+  }
+
+  if (loading) {
+    return (
+      <div className="page page-loading">
+        <Spinner label="Загружаем заявку…" />
+      </div>
+    )
+  }
+
+  if (error || !order) {
+    return (
+      <div className="page">
+        <ErrorBanner message={error || 'Заявка не найдена'} onRetry={() => void load()} />
+        <Link to="/orders" className="btn btn-ghost">
+          ← К списку заявок
+        </Link>
+      </div>
+    )
+  }
+
+  const canCancel = order.status === 'new' && (me?.user.id === order.user.id || isAdmin)
+  const terminal = order.status === 'done' || order.status === 'rejected' || order.status === 'cancelled'
+
+  return (
+    <div className="page">
+      <Link to="/orders" className="back-link">
+        ← Все заявки
+      </Link>
+
+      {showCreated ? (
+        <div className="success-banner">
+          <span className="success-icon">
+            <CheckIcon size={20} />
+          </span>
+          <div>
+            <strong>Заявка {order.number} создана</strong>
+            <span>Оператор увидит её в очереди и проверит модель. Статус обновится здесь.</span>
+          </div>
+          <button type="button" className="icon-btn" onClick={() => setShowCreated(false)}>
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      ) : null}
+
+      <PageHeader
+        eyebrow={order.number}
+        title={order.title}
+        subtitle={`Создана ${formatDate(order.created_at, true)} · ${order.files.length} ${plural(order.files.length, 'файл', 'файла', 'файлов')} · ${materialLabel(order.material)}`}
+        actions={
+          <>
+            <StatusBadge status={order.status} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load()}>
+              <RotateIcon size={16} /> Обновить
+            </button>
+            {canCancel ? (
+              <button type="button" className="btn btn-danger btn-sm" onClick={() => void cancelOrder()}>
+                <TrashIcon size={16} /> Отменить
+              </button>
+            ) : null}
+          </>
+        }
+      />
+
+      <div className="detail-layout">
+        <div className="detail-main">
+          {activeFile ? (
+            <section className="card viewer-card">
+              <div className="viewer-card-head">
+                <div>
+                  <h2>Модель</h2>
+                  <span className="hint">Предпросмотр приложенного файла</span>
+                </div>
+                <span className="viewer-badge">{activeFile.ext.replace('.', '').toUpperCase()}</span>
+              </div>
+              {order.files.length > 1 ? (
+                <div className="file-tabs">
+                  {order.files.map((file) => (
+                    <button
+                      key={file.id}
+                      type="button"
+                      className={`file-tab${activeFile.id === file.id ? ' is-active' : ''}`}
+                      onClick={() => setActiveFileId(file.id)}
+                    >
+                      {file.orig_filename}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <Suspense
+                fallback={
+                  <div className="viewer-loading">
+                    <span className="spinner" />
+                    <span>Загружаем 3D-просмотрщик…</span>
+                  </div>
+                }
+              >
+                <ModelViewer file={activeFile} />
+              </Suspense>
+            </section>
+          ) : null}
+
+          <section className="card files-card">
+            <div className="section-head">
+              <div>
+                <h2>Файлы</h2>
+                <p>Скачать можно в исходном формате.</p>
+              </div>
+            </div>
+            <div className="download-list">
+              {order.files.map((file) => (
+                <div className="download-row" key={file.id}>
+                  <span className="file-ext">{file.ext.replace('.', '').toUpperCase()}</span>
+                  <div className="download-copy">
+                    <strong>{file.orig_filename}</strong>
+                    <span>
+                      {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
+                      {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
+                    </span>
+                  </div>
+                  <a
+                    className="btn btn-ghost btn-sm"
+                    href={filesApi.contentUrl(file.id)}
+                    download={file.orig_filename}
+                  >
+                    <DownloadIcon size={16} /> Скачать
+                  </a>
+                </div>
+              ))}
+            </div>
+          </section>
+
+          {order.comment ? (
+            <section className="card comment-card">
+              <h2>Комментарий к заявке</h2>
+              <p>{order.comment}</p>
+            </section>
+          ) : null}
+
+          {order.admin_note && !isAdmin ? (
+            <section className="card comment-card admin-note-card">
+              <h2>
+                <InfoIcon size={18} /> Сообщение оператора
+              </h2>
+              <p>{order.admin_note}</p>
+            </section>
+          ) : null}
+
+          <section className="card timeline-card">
+            <div className="section-head">
+              <div>
+                <h2>История статусов</h2>
+                <p>Кто и когда менял заявку.</p>
+              </div>
+            </div>
+            <ol className="timeline">
+              {order.events.map((event) => (
+                <li key={event.id}>
+                  <span className={`timeline-dot dot-${event.status}`} />
+                  <div className="timeline-body">
+                    <div className="timeline-top">
+                      <strong>{statusLabel(event.status)}</strong>
+                      <span>{formatDate(event.created_at, true)}</span>
+                    </div>
+                    {event.note ? <p>{event.note}</p> : null}
+                    <span className="timeline-author">
+                      {event.author?.full_name ?? 'Пользователь'}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </section>
+        </div>
+
+        <aside className="detail-side">
+          <section className="card spec-card">
+            <div className="spec-head">
+              <h2>Параметры</h2>
+              <BillingBadge billing={order.billing} />
+            </div>
+            <dl className="spec-list">
+              <div>
+                <dt>Материал</dt>
+                <dd>{materialLabel(order.material)}</dd>
+              </div>
+              <div>
+                <dt>Цвет</dt>
+                <dd>{colorLabel(order.color)}</dd>
+              </div>
+              <div>
+                <dt>Качество</dt>
+                <dd>{qualityLabel(order.quality)}</dd>
+              </div>
+              <div>
+                <dt>Заполнение</dt>
+                <dd>{order.infill_pct}%</dd>
+              </div>
+              <div>
+                <dt>Количество</dt>
+                <dd>{order.quantity} шт</dd>
+              </div>
+              <div>
+                <dt>Вес</dt>
+                <dd>{formatWeight(order.weight_g)}</dd>
+              </div>
+              <div>
+                <dt>Время печати</dt>
+                <dd>{formatDuration(order.print_minutes)}</dd>
+              </div>
+              <div>
+                <dt>Дедлайн</dt>
+                <dd>{order.deadline ? formatDate(order.deadline) : 'не указан'}</dd>
+              </div>
+              <div>
+                <dt>Принтер</dt>
+                <dd>{order.printer?.name ?? 'подберёт оператор'}</dd>
+              </div>
+              <div>
+                <dt>Постобработка</dt>
+                <dd>
+                  {order.postprocessing.length
+                    ? order.postprocessing
+                        .map((code) => FALLBACK_CATALOG.postprocessing.find((item) => item.code === code)?.label ?? code)
+                        .join(', ')
+                    : 'нет'}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="payment-box">
+              <div className="wallet-line">
+                <span>
+                  <CoinsIcon size={15} /> Стоимость
+                </span>
+                <b>{order.billing === 'quota' ? '0 кр.' : formatCredits(order.price_credits)}</b>
+              </div>
+              <span className="hint">
+                {order.billing === 'quota'
+                  ? 'Входит в бесплатную квоту сотрудника'
+                  : order.billing === 'credits'
+                    ? order.charged
+                      ? 'Списано с баланса кредитов'
+                      : 'Спишется при принятии заявки'
+                    : 'Оплата согласуется с оператором'}
+              </span>
+            </div>
+
+            {isAdmin ? (
+              <div className="order-owner-box">
+                <span className="hint">Заказчик</span>
+                <strong>{order.user.full_name}</strong>
+                <span>{order.user.email ?? 'без email'}</span>
+              </div>
+            ) : null}
+          </section>
+
+          <section className="card summary-card">
+            <h2>Как это будет</h2>
+            <ul className="summary-list">
+              <li>
+                <PrinterIcon size={17} />
+                <div>
+                  <strong>Проверка и очередь</strong>
+                  <span>Оператор проверит меш и размещение</span>
+                </div>
+              </li>
+              <li>
+                <ClockIcon size={17} />
+                <div>
+                  <strong>Срок</strong>
+                  <span>{order.deadline ? `к ${formatDate(order.deadline)}` : 'зависит от загрузки'}</span>
+                </div>
+              </li>
+              <li>
+                <WeightIcon size={17} />
+                <div>
+                  <strong>Выдача</strong>
+                  <span>Кафедра или колливинг ННГУ</span>
+                </div>
+              </li>
+            </ul>
+          </section>
+
+          {isAdmin ? (
+            <section className="card admin-order-card">
+              <div className="section-head">
+                <div>
+                  <h2>
+                    <ShieldIcon size={19} /> Оператор
+                  </h2>
+                  <p>Статус, принтер и комментарий для пользователя.</p>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="admin-status">Статус</label>
+                <select
+                  id="admin-status"
+                  className="select"
+                  value={statusDraft}
+                  onChange={(event) => setStatusDraft(event.target.value as OrderStatus)}
+                >
+                  {STATUS_OPTIONS.map((status) => (
+                    <option value={status} key={status}>
+                      {statusLabel(status)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="admin-printer">Принтер</label>
+                <select
+                  id="admin-printer"
+                  className="select"
+                  value={printerDraft ?? ''}
+                  onChange={(event) =>
+                    setPrinterDraft(event.target.value ? Number(event.target.value) : null)
+                  }
+                >
+                  <option value="">Не назначен</option>
+                  {printers.map((printer) => (
+                    <option key={printer.id} value={printer.id}>
+                      {printer.name} {printer.is_active ? '' : '· выкл'}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="admin-price">Стоимость, кредиты</label>
+                <input
+                  id="admin-price"
+                  className="input"
+                  type="number"
+                  min={0}
+                  value={priceDraft}
+                  disabled={order.charged}
+                  onChange={(event) => setPriceDraft(event.target.value)}
+                />
+                {order.charged ? <span className="hint">Заявка оплачена — стоимость заблокирована.</span> : null}
+              </div>
+
+              <div className="field">
+                <label htmlFor="admin-note">Комментарий пользователю</label>
+                <textarea
+                  id="admin-note"
+                  className="textarea"
+                  rows={3}
+                  maxLength={2000}
+                  value={adminNote}
+                  onChange={(event) => setAdminNote(event.target.value)}
+                  placeholder="Например: модель проверена, печать начнём завтра"
+                />
+              </div>
+
+              <button
+                type="button"
+                className="btn btn-primary btn-block"
+                onClick={() => void saveAdmin()}
+                disabled={saving}
+              >
+                {saving ? <span className="spinner spinner-light" /> : <CheckIcon size={17} />}
+                Сохранить
+              </button>
+
+              {!terminal ? (
+                <div className="admin-quick">
+                  {order.status === 'new' ? (
+                    <button
+                      type="button"
+                      className="btn btn-soft btn-sm"
+                      disabled={saving}
+                      onClick={() => void applyAdmin({ status: 'accepted' })}
+                    >
+                      Принять
+                    </button>
+                  ) : null}
+                  {order.status === 'accepted' ? (
+                    <button
+                      type="button"
+                      className="btn btn-soft btn-sm"
+                      disabled={saving}
+                      onClick={() => void applyAdmin({ status: 'printing' })}
+                    >
+                      В печать
+                    </button>
+                  ) : null}
+                  {order.status === 'printing' ? (
+                    <button
+                      type="button"
+                      className="btn btn-soft btn-sm"
+                      disabled={saving}
+                      onClick={() => void applyAdmin({ status: 'done' })}
+                    >
+                      Готово
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={saving}
+                    onClick={() => void applyAdmin({ status: 'rejected' })}
+                  >
+                    Отклонить
+                  </button>
+                </div>
+              ) : (
+                <span className="hint">Заявка закрыта — статус можно изменить вручную выше.</span>
+              )}
+            </section>
+          ) : null}
+        </aside>
+      </div>
+    </div>
+  )
+}

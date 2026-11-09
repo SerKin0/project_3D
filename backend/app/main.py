@@ -1,0 +1,137 @@
+"""Точка входа FastAPI: собирает модули и RPC-диспетчер."""
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from pydantic import ValidationError
+from sqlalchemy import text
+
+from app.config import settings
+from app.db.connection import engine
+from app.db.init_db import init_db
+from app.deps import CurrentUser
+from app.models import RpcBatchRequest, RpcRequest
+from app.modules.admin.controller import router as admin_router
+from app.modules.assistant.controller import router as assistant_router
+from app.modules.auth.controller import router as auth_router
+from app.modules.catalog.controller import router as catalog_router
+from app.modules.files.controller import router as files_router
+from app.modules.orders.controller import router as orders_router
+from app.modules.printers.controller import router as printers_router
+from app.modules.users.controller import router as users_router
+from app.rpc import dispatcher
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Path(settings.upload_dir).mkdir(parents=True, exist_ok=True)
+    await init_db()
+    yield
+    await engine.dispose()
+
+
+def create_app() -> FastAPI:
+    application = FastAPI(
+        title=settings.app_name,
+        version=settings.app_version,
+        description="Заявки на 3D-печать и моделирование для ННГУ: файлы, расчёт, очередь, привилегии.",
+        lifespan=lifespan,
+        docs_url="/api/docs",
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
+
+    application.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    api = APIRouter(prefix="/api")
+    api.include_router(auth_router)
+    api.include_router(users_router)
+    api.include_router(files_router)
+    api.include_router(orders_router)
+    api.include_router(printers_router)
+    api.include_router(catalog_router)
+    api.include_router(assistant_router)
+    api.include_router(admin_router)
+    application.include_router(api)
+
+    @application.get("/api/health", tags=["service"])
+    async def health() -> dict:
+        try:
+            async with engine.connect() as connection:
+                await connection.execute(text("SELECT 1"))
+        except Exception as error:  # noqa: BLE001
+            raise HTTPException(status_code=503, detail="База данных недоступна") from error
+        return {"status": "ok", "version": settings.app_version}
+
+    @application.get("/api/rpc/methods", tags=["rpc"])
+    async def rpc_methods(user: CurrentUser) -> dict:
+        from app.rpc import registry
+
+        return {"methods": registry.names()}
+
+    @application.post("/api/rpc", tags=["rpc"])
+    async def rpc_endpoint(request: Request, user: CurrentUser):
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Ожидается JSON-объект")
+
+        if "calls" in body:
+            try:
+                batch = RpcBatchRequest.model_validate(body)
+            except ValidationError as error:
+                raise HTTPException(status_code=400, detail=str(error)) from error
+            results = []
+            for call in batch.calls:
+                try:
+                    result = await dispatcher.dispatch(call.method, call.params)
+                    results.append({"id": call.id, "result": result})
+                except dispatcher.RpcError as error:
+                    results.append(
+                        {"id": call.id, "error": {"code": error.code, "message": error.message}}
+                    )
+            return {"results": results}
+
+        try:
+            payload = RpcRequest.model_validate(body)
+        except ValidationError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        try:
+            result = await dispatcher.dispatch(payload.method, payload.params)
+        except dispatcher.RpcError as error:
+            return JSONResponse(
+                status_code=400,
+                content={"error": {"code": error.code, "message": error.message}},
+            )
+        return {"result": result}
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_error_handler(request: Request, error: RequestValidationError):
+        first = error.errors()[0] if error.errors() else {}
+        location = ".".join(str(part) for part in first.get("loc", []) if part != "body")
+        message = first.get("msg", "Некорректные данные")
+        detail = f"{location}: {message}" if location else message
+        return JSONResponse(status_code=422, content={"detail": detail})
+
+    @application.get("/", tags=["service"])
+    async def root() -> dict:
+        return {
+            "service": settings.app_name,
+            "version": settings.app_version,
+            "docs": "/api/docs",
+            "health": "/api/health",
+        }
+
+    return application
+
+
+app = create_app()

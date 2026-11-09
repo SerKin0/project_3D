@@ -1,0 +1,41 @@
+"""Загруженные файлы моделей."""
+
+from datetime import datetime
+
+from sqlalchemy import JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db.base import Base
+
+
+class StoredFile(Base):
+    __tablename__ = "files"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    order_id: Mapped[int | None] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=True, index=True)
+
+    orig_filename: Mapped[str] = mapped_column(String(255))
+    stored_key: Mapped[str] = mapped_column(String(128), unique=True)
+    ext: Mapped[str] = mapped_column(String(10))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    sha256: Mapped[str] = mapped_column(String(64), default="")
+
+    volume_mm3: Mapped[float | None] = mapped_column(Float, nullable=True)
+    surface_mm2: Mapped[float | None] = mapped_column(Float, nullable=True)
+    bbox: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    triangles: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    watertight: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    parse_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    order: Mapped["Order | None"] = relationship("Order", back_populates="files")
+
+    @property
+    def bbox_size(self) -> list[float] | None:
+        return self.bbox if isinstance(self.bbox, list) else None
+
+
+# Импорт только для аннотации типа; SQLAlchemy разрешает строку "Order" сам.
+from app.modules.orders.orm import Order  # noqa: E402,F401
