@@ -12,6 +12,7 @@ import {
   CoinsIcon,
   DownloadIcon,
   ListIcon,
+  PaintIcon,
   PrinterIcon,
   RotateIcon,
   SearchIcon,
@@ -143,6 +144,9 @@ export function Workshop() {
           Катушки
           {spools.length ? <span className="tab-count">{spools.length}</span> : null}
         </button>
+        <Link to="/workshop/materials" className="admin-tab admin-tab-link">
+          <PaintIcon size={15} /> Мои пластики
+        </Link>
       </div>
 
       {error ? <ErrorBanner message={error} onRetry={() => void loadOrders()} /> : null}

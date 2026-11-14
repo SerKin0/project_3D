@@ -24,6 +24,8 @@ const STOCK_LABELS: Record<string, string> = {
   out: 'нет',
 }
 
+const FEATURED_CODES = ['PLA', 'PETG', 'ABS', 'TPU', 'SILK_PLA', 'PLA_CF', 'PA', 'ASA']
+
 export function Landing() {
   const { me } = useAuth()
   const [catalog, setCatalog] = useState<MaterialsCatalog>(FALLBACK_CATALOG)
@@ -42,6 +44,13 @@ export function Landing() {
     [catalog.materials],
   )
   const topModelers = modelers.slice(0, 3)
+  const featuredMaterials = useMemo(
+    () =>
+      FEATURED_CODES.map((code) =>
+        catalog.materials.find((material) => material.code === code),
+      ).filter((material) => material !== undefined),
+    [catalog.materials],
+  )
   const rate = catalog.credit_rub_rate || 2
 
   return (
@@ -156,7 +165,7 @@ export function Landing() {
             </Link>
           </div>
           <ul className="l-material-list">
-            {catalog.materials.map((material) => (
+            {featuredMaterials.map((material) => (
               <li key={material.code}>
                 <span className={`l-stock-dot stock-${material.stock_status}`} />
                 <div className="l-material-name">

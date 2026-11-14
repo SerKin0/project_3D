@@ -10,6 +10,7 @@ import {
   UserIcon,
   CoinsIcon,
   ArrowRightIcon,
+  PaintIcon,
   PrinterIcon,
   SparklesIcon,
 } from '../ui/icons'
@@ -50,10 +51,16 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
           <span>Мои заявки</span>
         </NavLink>
         {canWorkshop ? (
-          <NavLink to="/workshop" className={linkClass} onClick={onClose}>
-            <PrinterIcon size={19} />
-            <span>Мастерская</span>
-          </NavLink>
+          <>
+            <NavLink to="/workshop" end className={linkClass} onClick={onClose}>
+              <PrinterIcon size={19} />
+              <span>Мастерская</span>
+            </NavLink>
+            <NavLink to="/workshop/materials" className={linkClass} onClick={onClose}>
+              <PaintIcon size={19} />
+              <span>Мои пластики</span>
+            </NavLink>
+          </>
         ) : null}
         <NavLink to="/modelers" className={linkClass} onClick={onClose}>
           <SparklesIcon size={19} />

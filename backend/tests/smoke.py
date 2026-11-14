@@ -187,6 +187,35 @@ with TestClient(app) as client:
         client.post("/api/auth/demo", json={"role": "printer"}), label="demo printer"
     )
     print("  printer roles:", printer_me["user"]["roles"])
+
+    # Библиотека печатника и общая палитра.
+    library = check(client.get("/api/workshop/materials"), label="printer library")
+    assert len(library["items"]) >= 10, library
+    added_color = check(
+        client.post(
+            "/api/workshop/materials",
+            json={"material": "PLA", "color_code": "green"},
+        ),
+        201,
+        "add library color",
+    )
+    palette_catalog = check(client.get("/api/materials"), label="catalog with palette")
+    palette = {color["code"] for color in palette_catalog["palettes"]["PLA"]}
+    assert "green" in palette, palette
+    check(
+        client.post(
+            "/api/orders/quote",
+            json={"file_ids": [], "material": "PLA", "color": "beige"},
+        ),
+        422,
+        "unavailable color rejected",
+    )
+    check(
+        client.delete(f"/api/workshop/materials/{added_color['id']}"),
+        204,
+        "remove library color",
+    )
+
     queue = check(client.get("/api/workshop/orders"), label="workshop queue")
     print("  queue size:", len(queue))
     reasons = check(client.get("/api/workshop/decline-reasons"), label="decline reasons")
@@ -225,7 +254,13 @@ with TestClient(app) as client:
     quote2 = check(
         client.post(
             "/api/orders/quote",
-            json={"file_ids": [upload2["id"]], "material": "PLA", "spool_id": spool["id"]},
+            json={
+                "file_ids": [upload2["id"]],
+                "material": "PLA",
+                # Своя катушка: цвет не обязан быть в палитре печатников.
+                "color": "beige",
+                "spool_id": spool["id"],
+            },
         ),
         label="quote with spool",
     )

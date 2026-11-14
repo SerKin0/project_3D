@@ -1,15 +1,25 @@
 """Остатки материалов и профили филамента."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, func
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 
 
 def utcnow() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 class MaterialStock(Base):
@@ -31,6 +41,40 @@ class MaterialStock(Base):
     chamber_required: Mapped[bool] = mapped_column(Boolean, default=False)
     drying: Mapped[str] = mapped_column(String(160), default="")
     notes: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now()
+    )
+
+
+class PrinterMaterial(Base):
+    """Наличие конкретного типа и цвета у печатника.
+
+    Одна строка — один доступный цвет. Дубликаты запрещены: повторное
+    добавление того же цвета идемпотентно. Палитра для заказчика собирается
+    как объединение библиотек всех активных печатников.
+    """
+
+    __tablename__ = "printer_materials"
+    __table_args__ = (
+        UniqueConstraint(
+            "owner_id",
+            "material",
+            "color_code",
+            name="uq_printer_material_owner_type_color",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    material: Mapped[str] = mapped_column(String(20), index=True)
+    color_code: Mapped[str] = mapped_column(String(24), index=True)
+    color_label: Mapped[str] = mapped_column(String(60), default="")
+    color_hex: Mapped[str] = mapped_column(String(7), default="#8b929e")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, server_default=func.now()
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now()
     )

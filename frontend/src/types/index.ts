@@ -61,6 +61,9 @@ export interface ModelFile {
 export interface Material {
   code: string
   label: string
+  group: string
+  group_label: string
+  grade: string
   density: number
   price_per_kg_rub: number
   throughput_g_h: number
@@ -74,12 +77,35 @@ export interface Material {
   chamber_required: boolean
   drying: string
   notes: string
+  speed_range: string
+  shrinkage: string
+  strength_pct: number
 }
 
 export interface ColorOption {
   code: string
   label: string
   hex: string
+}
+
+export interface PaletteColor extends ColorOption {
+  printers: number
+}
+
+export interface PrinterMaterialItem {
+  id: number
+  material: string
+  material_label: string
+  color_code: string
+  color_label: string
+  color_hex: string
+  created_at: string
+  updated_at: string
+}
+
+export interface PrinterMaterialInput {
+  material: string
+  color_code: string
 }
 
 export interface Quality {
@@ -101,6 +127,7 @@ export interface PostprocessingOption {
 export interface MaterialsCatalog {
   materials: Material[]
   colors: ColorOption[]
+  palettes: Record<string, PaletteColor[]>
   qualities: Quality[]
   postprocessing: PostprocessingOption[]
   credit_rub_rate: number

@@ -15,6 +15,8 @@ import type {
   OrderSummary,
   Printer,
   PrinterInput,
+  PrinterMaterialInput,
+  PrinterMaterialItem,
   Quote,
   Role,
   Spool,
@@ -109,6 +111,16 @@ export const materialsApi = {
       method: 'POST',
       body: JSON.stringify({ delta_g }),
     }),
+}
+
+export const printerMaterialsApi = {
+  list: () => api<{ items: PrinterMaterialItem[] }>('/workshop/materials'),
+  add: (payload: PrinterMaterialInput) =>
+    api<PrinterMaterialItem>('/workshop/materials', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  remove: (id: number) => api<void>(`/workshop/materials/${id}`, { method: 'DELETE' }),
 }
 
 export const filesApi = {

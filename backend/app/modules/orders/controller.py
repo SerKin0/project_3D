@@ -182,7 +182,8 @@ async def rpc_materials_catalog() -> dict:
 
     async with SessionLocal() as db:
         materials = await materials_service.list_materials(db)
-        return materials_service.catalog_payload(materials)
+        palettes = await materials_service.shared_palettes(db)
+        return materials_service.catalog_payload(materials, palettes)
 
 
 @registry.register("orders.statuses")

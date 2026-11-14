@@ -101,6 +101,13 @@ async def demo_login(db: AsyncSession, role: str) -> User:
     await users_service.ensure_staff_bonus(db, user)
     await db.commit()
     await db.refresh(user)
+
+    # Демо-печатник получает стартовую полку, чтобы библиотека и общая
+    # палитра были видны сразу после входа.
+    if ROLE_PRINTER in roles:
+        from app.modules.materials import service as materials_service
+
+        await materials_service.seed_demo_library(db, user.id)
     return user
 
 

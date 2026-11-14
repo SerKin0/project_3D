@@ -216,6 +216,19 @@ async def build_quote(
     except ValueError as error:
         raise OrderError(str(error), 422) from error
 
+    # Своя катушка закрывает потребность в цвете: проверяем только склад
+    # мастерской, а не палитру печатников.
+    if not own_material and not await materials_service.color_available(
+        db, payload.material, payload.color
+    ):
+        label = pricing.material_label(payload.material)
+        color = pricing.color_label(payload.color)
+        raise OrderError(
+            f"Цвет «{color}» для {label} не заявлен в палитре мастерской. "
+            "Выберите цвет из доступных — так заказ не придётся отменять.",
+            422,
+        )
+
     balance = await users_service.balance_credits(db, user.id)
     printers = await _active_printers(db)
     fits = printer_fits(printers, files, payload.material)

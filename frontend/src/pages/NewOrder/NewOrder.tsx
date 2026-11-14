@@ -16,6 +16,7 @@ import { printerFit, printerSizeLabel } from '../../data/printers'
 import type {
   MaterialsCatalog,
   ModelFile,
+  PaletteColor,
   Printer,
   PrinterFit,
   Quote,
@@ -197,14 +198,27 @@ export function NewOrder() {
     () => cat.materials.find((material) => material.code === form.material),
     [cat, form.material],
   )
+  const colorOptions = useMemo(() => {
+    const shared = form.spool_id ? null : cat.palettes?.[form.material]
+    return shared?.length ? shared : cat.colors ?? []
+  }, [cat, form.material, form.spool_id])
   const selectedColor = useMemo(
-    () => cat.colors.find((color) => color.code === form.color),
-    [cat, form.color],
+    () =>
+      colorOptions.find((color) => color.code === form.color) ??
+      cat.colors.find((color) => color.code === form.color),
+    [colorOptions, cat.colors, form.color],
   )
   const selectedQuality = useMemo(
     () => cat.qualities.find((quality) => quality.code === form.quality),
     [cat, form.quality],
   )
+
+  useEffect(() => {
+    if (!colorOptions.length) return
+    if (!colorOptions.some((color) => color.code === form.color)) {
+      setForm((current) => ({ ...current, color: colorOptions[0].code }))
+    }
+  }, [colorOptions, form.color])
 
   const availableSpools = useMemo(
     () => spools.filter((spool) => spool.mode === 'print' && spool.status === 'accepted' && spool.remaining_g > 0),
@@ -324,8 +338,23 @@ export function NewOrder() {
   const totalQuantity = files.reduce((sum, file) => sum + fileQuantity(file.id), 0)
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
+    if (key === 'material') {
+      const materialCode = String(value)
+      const options = cat.palettes?.[materialCode]?.length
+        ? cat.palettes[materialCode]
+        : cat.colors
+      setForm((current) => ({
+        ...current,
+        material: materialCode,
+        color: options.some((color) => color.code === current.color)
+          ? current.color
+          : options[0]?.code ?? current.color,
+      }))
+      setPurpose('custom')
+      return
+    }
     setForm((current) => ({ ...current, [key]: value }))
-    if (key === 'material' || key === 'infill_pct') {
+    if (key === 'infill_pct') {
       setPurpose('custom')
     }
   }
@@ -806,21 +835,39 @@ export function NewOrder() {
 
             <div className="field-row">
               <div className="field">
-                <label>Цвет</label>
+                <div className="field-label-row">
+                  <label>Цвет</label>
+                  {!form.spool_id && cat.palettes?.[form.material]?.length ? (
+                    <span className="field-value">
+                      {cat.palettes[form.material].length} в наличии
+                    </span>
+                  ) : null}
+                </div>
                 <div className="swatch-row">
-                  {(cat.colors ?? []).map((color) => (
+                  {colorOptions.map((color) => (
                     <button
                       key={color.code}
                       type="button"
                       className={`swatch${form.color === color.code ? ' is-selected' : ''}`}
                       style={{ background: color.hex }}
-                      title={color.label}
+                      title={
+                        (color as PaletteColor).printers > 1
+                          ? `${color.label} · у ${(color as PaletteColor).printers} печатников`
+                          : color.label
+                      }
                       aria-label={color.label}
                       onClick={() => update('color', color.code)}
                     />
                   ))}
                 </div>
-                <span className="hint">{selectedColor?.label ?? 'Чёрный'}</span>
+                <span className="hint">
+                  {selectedColor?.label ?? '—'} ·{' '}
+                  {form.spool_id
+                    ? 'своя катушка: цвет может быть любым'
+                    : cat.palettes?.[form.material]?.length
+                      ? 'палитра мастерской'
+                      : 'стандартная палитра: печатники ещё не заполнили цвета'}
+                </span>
               </div>
             </div>
 
