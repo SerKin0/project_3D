@@ -2,9 +2,11 @@ import type {
   AdminStats,
   AdminUser,
   AuthConfig,
-  CatalogExtract,
-  Me,
+  DeclineReason,
+  Material,
   MaterialsCatalog,
+  Me,
+  Modeler,
   ModelFile,
   OrderCreatePayload,
   OrderDetail,
@@ -15,7 +17,8 @@ import type {
   PrinterInput,
   Quote,
   Role,
-  SuggestResult,
+  Spool,
+  SpoolInput,
   Transaction,
 } from '../types'
 
@@ -74,8 +77,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const authApi = {
   config: () => api<AuthConfig>('/auth/config'),
   me: () => api<Me>('/auth/me'),
-  demo: (role: Role) =>
-    api<Me>('/auth/demo', { method: 'POST', body: JSON.stringify({ role }) }),
+  demo: (role: Role) => api<Me>('/auth/demo', { method: 'POST', body: JSON.stringify({ role }) }),
   logout: () => api<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   googleStartUrl: () => `${API_BASE}/auth/google/start`,
   telegram: (payload: Record<string, unknown>) =>
@@ -83,13 +85,30 @@ export const authApi = {
 }
 
 export const usersApi = {
-  updateProfile: (full_name: string) =>
-    api<Me>('/users/me', { method: 'PATCH', body: JSON.stringify({ full_name }) }),
+  updateProfile: (payload: {
+    full_name: string
+    contact_email?: string | null
+    contact_telegram?: string | null
+    modeler_bio?: string | null
+    modeler_specialties?: string[] | null
+    portfolio_url?: string | null
+  }) => api<Me>('/users/me', { method: 'PATCH', body: JSON.stringify(payload) }),
   transactions: () => api<Transaction[]>('/users/me/transactions'),
+}
+
+export const modelersApi = {
+  list: () => api<Modeler[]>('/modelers'),
 }
 
 export const materialsApi = {
   get: () => api<MaterialsCatalog>('/materials'),
+  update: (code: string, patch: Partial<Material>) =>
+    api<Material>(`/admin/materials/${code}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  adjustStock: (code: string, delta_g: number) =>
+    api<Material>(`/admin/materials/${code}/stock`, {
+      method: 'POST',
+      body: JSON.stringify({ delta_g }),
+    }),
 }
 
 export const filesApi = {
@@ -131,31 +150,64 @@ export const ordersApi = {
     api<Quote>('/orders/quote', { method: 'POST', body: JSON.stringify(draft) }),
   create: (payload: OrderCreatePayload) =>
     api<OrderDetail>('/orders', { method: 'POST', body: JSON.stringify(payload) }),
-  list: (scope: 'mine' | 'all' = 'mine', status?: OrderStatus) => {
+  list: (scope: 'mine' | 'all' | 'queue' = 'mine', status?: OrderStatus) => {
     const params = new URLSearchParams({ scope })
     if (status) params.set('status', status)
     return api<OrderSummary[]>(`/orders?${params.toString()}`)
   },
   get: (id: number) => api<OrderDetail>(`/orders/${id}`),
   cancel: (id: number) => api<OrderDetail>(`/orders/${id}/cancel`, { method: 'POST' }),
+  archiveUrl: (id: number) => `${API_BASE}/orders/${id}/archive`,
 }
 
 export const printersApi = {
   list: (admin = false) => api<Printer[]>(`/printers${admin ? '?admin=true' : ''}`),
 }
 
-export const catalogApi = {
-  extract: (url: string) =>
-    api<CatalogExtract>('/catalog/extract', { method: 'POST', body: JSON.stringify({ url }) }),
-  importFile: (payload: { url: string; file_url?: string; filename?: string }) =>
-    api<ModelFile>('/catalog/import', { method: 'POST', body: JSON.stringify(payload) }),
+export const spoolsApi = {
+  mine: () => api<Spool[]>('/spools'),
+  create: (payload: SpoolInput) =>
+    api<Spool>('/spools', { method: 'POST', body: JSON.stringify(payload) }),
+  cancel: (id: number) => api<Spool>(`/spools/${id}`, { method: 'DELETE' }),
 }
 
-export const assistantApi = {
-  suggest: (message: string, files: string[] = []) =>
-    api<SuggestResult>('/assistant/suggest', {
+export const workshopApi = {
+  orders: (status = 'queue', q = '') => {
+    const params = new URLSearchParams({ status })
+    if (q.trim()) params.set('q', q.trim())
+    return api<OrderSummary[]>(`/workshop/orders?${params.toString()}`)
+  },
+  declineReasons: () => api<DeclineReason[]>('/workshop/decline-reasons'),
+  accept: (id: number, printer_id: number, comment = '') =>
+    api<OrderDetail>(`/workshop/orders/${id}/accept`, {
       method: 'POST',
-      body: JSON.stringify({ message, files }),
+      body: JSON.stringify({ printer_id, comment }),
+    }),
+  start: (id: number) =>
+    api<OrderDetail>(`/workshop/orders/${id}/start`, { method: 'POST' }),
+  finish: (id: number, comment = '') =>
+    api<OrderDetail>(`/workshop/orders/${id}/finish`, {
+      method: 'POST',
+      body: JSON.stringify({ comment }),
+    }),
+  decline: (id: number, reason: string, comment = '') =>
+    api<OrderDetail>(`/workshop/orders/${id}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ reason, comment }),
+    }),
+  comment: (id: number, text: string) =>
+    api<OrderDetail>(`/workshop/orders/${id}/comment`, {
+      method: 'POST',
+      body: JSON.stringify({ text }),
+    }),
+  spools: (status = 'offered') =>
+    api<Spool[]>(`/workshop/spools?status=${encodeURIComponent(status)}`),
+  acceptSpool: (id: number) =>
+    api<Spool>(`/workshop/spools/${id}/accept`, { method: 'POST' }),
+  declineSpool: (id: number, reason: string) =>
+    api<Spool>(`/workshop/spools/${id}/decline`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
     }),
 }
 
@@ -173,17 +225,12 @@ export const adminApi = {
     }>,
   ) => api<OrderDetail>(`/admin/orders/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   users: (q = '') => api<{ items: AdminUser[] }>(`/admin/users?q=${encodeURIComponent(q)}`),
-  updateUser: (id: number, patch: { role?: Role; is_active?: boolean }) =>
+  updateUser: (id: number, patch: { roles?: Role[]; is_active?: boolean }) =>
     api<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   grantCredits: (id: number, delta: number, reason: string) =>
     api<{ user_id: number; balance_credits: number }>(`/admin/users/${id}/credits`, {
       method: 'POST',
       body: JSON.stringify({ delta, reason }),
-    }),
-  adjustQuota: (id: number, delta_g: number, reason: string) =>
-    api<{ user_id: number; remaining: number | null }>(`/admin/users/${id}/quota`, {
-      method: 'POST',
-      body: JSON.stringify({ delta_g, reason }),
     }),
   createPrinter: (payload: PrinterInput) =>
     api<Printer>('/admin/printers', { method: 'POST', body: JSON.stringify(payload) }),

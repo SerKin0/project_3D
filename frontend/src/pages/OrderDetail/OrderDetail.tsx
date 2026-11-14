@@ -1,6 +1,13 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
-import { adminApi, filesApi, formatApiError, ordersApi, printersApi } from '../../api/client'
+import {
+  adminApi,
+  filesApi,
+  formatApiError,
+  ordersApi,
+  printersApi,
+  workshopApi,
+} from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import {
   formatCredits,
@@ -8,18 +15,22 @@ import {
   formatDimensions,
   formatDuration,
   formatFileSize,
+  formatRub,
   formatWeight,
   plural,
 } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
-import type { OrderDetail as OrderDetailType, OrderStatus, Printer } from '../../types'
+import { printerFit, printerSizeLabel } from '../../data/printers'
+import type { DeclineReason, OrderDetail as OrderDetailType, OrderStatus, Printer } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { ErrorBanner, Spinner } from '../../components/ui/Feedback'
 import { BillingBadge, StatusBadge, statusLabel } from '../../components/ui/StatusBadge'
 import { useToast } from '../../components/ui/Toast'
 import {
+  AlertIcon,
   CheckIcon,
   DownloadIcon,
+  FileIcon,
   InfoIcon,
   PrinterIcon,
   RotateIcon,
@@ -31,6 +42,22 @@ import {
 } from '../../components/ui/icons'
 
 const STATUS_OPTIONS: OrderStatus[] = ['new', 'accepted', 'printing', 'done', 'rejected', 'cancelled']
+
+const DECLINE_FALLBACK: Record<string, string> = {
+  too_large: 'Модель не проходит по габаритам принтера',
+  too_complex: 'Слишком сложная модель или много поддержек',
+  material_missing: 'Нет нужного материала в наличии',
+  queue_full: 'Нет свободного времени в очереди',
+  equipment: 'Принтер неисправен или на обслуживании',
+  other: 'Другая причина',
+}
+
+const STEPS: { code: OrderStatus; label: string }[] = [
+  { code: 'new', label: 'Новая' },
+  { code: 'accepted', label: 'Принята' },
+  { code: 'printing', label: 'Печать' },
+  { code: 'done', label: 'Готово' },
+]
 
 const ModelViewer = lazy(() =>
   import('../../components/model-viewer/ModelViewer').then((module) => ({ default: module.ModelViewer })),
@@ -64,13 +91,24 @@ export function OrderDetail() {
   )
 
   const [printers, setPrinters] = useState<Printer[]>([])
+  const [declineReasons, setDeclineReasons] = useState<DeclineReason[]>([])
   const [statusDraft, setStatusDraft] = useState<OrderStatus>('new')
   const [printerDraft, setPrinterDraft] = useState<number | null>(null)
   const [priceDraft, setPriceDraft] = useState('')
   const [adminNote, setAdminNote] = useState('')
   const [saving, setSaving] = useState(false)
 
-  const isAdmin = me?.user.role === 'admin'
+  const [consoleComment, setConsoleComment] = useState('')
+  const [acceptPrinterId, setAcceptPrinterId] = useState<number | ''>('')
+  const [declineOpen, setDeclineOpen] = useState(false)
+  const [declineReason, setDeclineReason] = useState('too_large')
+  const [declineComment, setDeclineComment] = useState('')
+  const [consoleBusy, setConsoleBusy] = useState(false)
+
+  const roles = me?.user.roles ?? []
+  const isAdmin = me?.user.role === 'admin' || roles.includes('admin')
+  const isPrinter = me?.user.role === 'printer' || roles.includes('printer')
+  const showConsole = isPrinter && !isAdmin
 
   const syncDrafts = useCallback((data: OrderDetailType) => {
     setStatusDraft(data.status)
@@ -104,17 +142,42 @@ export function OrderDetail() {
   }, [load])
 
   useEffect(() => {
-    if (!isAdmin) return
+    if (!isAdmin && !showConsole) return
     printersApi
       .list(true)
       .then(setPrinters)
       .catch(() => undefined)
-  }, [isAdmin])
+  }, [isAdmin, showConsole])
+
+  useEffect(() => {
+    if (!showConsole) return
+    workshopApi
+      .declineReasons()
+      .then(setDeclineReasons)
+      .catch(() => undefined)
+  }, [showConsole])
 
   const activeFile = useMemo(
     () => order?.files.find((file) => file.id === activeFileId) ?? order?.files[0] ?? null,
     [order, activeFileId],
   )
+
+  const printerChoices = useMemo(() => {
+    if (!order) return []
+    return printers
+      .filter((printer) => printer.is_active)
+      .map((printer) => ({
+        printer,
+        fit: printerFit(printer, order.files, order.material),
+      }))
+  }, [printers, order])
+
+  const fittingPrinters = printerChoices.filter((item) => item.fit.fits)
+
+  useEffect(() => {
+    if (!order || acceptPrinterId !== '' || !fittingPrinters.length) return
+    setAcceptPrinterId(fittingPrinters[0].printer.id)
+  }, [acceptPrinterId, fittingPrinters, order])
 
   const cancelOrder = async () => {
     if (!order) return
@@ -161,6 +224,63 @@ export function OrderDetail() {
     await applyAdmin(patch)
   }
 
+  const runConsole = async (action: () => Promise<OrderDetailType>, success: string): Promise<boolean> => {
+    setConsoleBusy(true)
+    try {
+      const updated = await action()
+      setOrder(updated)
+      syncDrafts(updated)
+      push(success, 'success')
+      return true
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+      return false
+    } finally {
+      setConsoleBusy(false)
+    }
+  }
+
+  const acceptOrder = async () => {
+    if (!order) return
+    if (acceptPrinterId === '') {
+      push('Выберите принтер', 'error')
+      return
+    }
+    const ok = await runConsole(
+      () => workshopApi.accept(order.id, Number(acceptPrinterId), consoleComment),
+      'Заказ принят',
+    )
+    if (ok) setConsoleComment('')
+  }
+
+  const startOrder = () => {
+    if (!order) return
+    void runConsole(() => workshopApi.start(order.id), 'Печать начата')
+  }
+
+  const finishOrder = () => {
+    if (!order) return
+    void runConsole(() => workshopApi.finish(order.id, consoleComment), 'Заказ готов')
+  }
+
+  const sendComment = () => {
+    if (!order || !consoleComment.trim()) return
+    void runConsole(() => workshopApi.comment(order.id, consoleComment), 'Комментарий отправлен')
+  }
+
+  const submitDecline = async () => {
+    if (!order) return
+    if (!window.confirm('Отказаться от заказа? Заказ будет отклонён, клиент увидит причину.')) return
+    const ok = await runConsole(
+      () => workshopApi.decline(order.id, declineReason, declineComment),
+      'Отказ отправлен',
+    )
+    if (ok) {
+      setDeclineOpen(false)
+      setDeclineComment('')
+    }
+  }
+
   if (loading) {
     return (
       <div className="page page-loading">
@@ -182,12 +302,19 @@ export function OrderDetail() {
 
   const canCancel = order.status === 'new' && (me?.user.id === order.user.id || isAdmin)
   const terminal = order.status === 'done' || order.status === 'rejected' || order.status === 'cancelled'
+  const currentStep = STEPS.findIndex((step) => step.code === order.status)
 
   return (
     <div className="page">
-      <Link to="/orders" className="back-link">
-        ← Все заявки
-      </Link>
+      {showConsole ? (
+        <Link to="/workshop" className="back-link">
+          ← Очередь мастерской
+        </Link>
+      ) : (
+        <Link to="/orders" className="back-link">
+          ← Все заявки
+        </Link>
+      )}
 
       {showCreated ? (
         <div className="success-banner">
@@ -196,7 +323,7 @@ export function OrderDetail() {
           </span>
           <div>
             <strong>Заявка {order.number} создана</strong>
-            <span>Оператор увидит её в очереди и проверит модель. Статус обновится здесь.</span>
+            <span>Печатник увидит её в очереди и проверит модель. Статус обновится здесь.</span>
           </div>
           <button type="button" className="icon-btn" onClick={() => setShowCreated(false)}>
             <span aria-hidden="true">×</span>
@@ -207,10 +334,18 @@ export function OrderDetail() {
       <PageHeader
         eyebrow={order.number}
         title={order.title}
-        subtitle={`Создана ${formatDate(order.created_at, true)} · ${order.files.length} ${plural(order.files.length, 'файл', 'файла', 'файлов')} · ${materialLabel(order.material)}`}
+        subtitle={`Создана ${formatDate(order.created_at, true)} · ${order.files.length} ${plural(
+          order.files.length,
+          'файл',
+          'файла',
+          'файлов',
+        )} · ${materialLabel(order.material)}`}
         actions={
           <>
             <StatusBadge status={order.status} />
+            <a className="btn btn-soft btn-sm" href={ordersApi.archiveUrl(order.id)}>
+              <DownloadIcon size={16} /> ZIP моделей
+            </a>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load()}>
               <RotateIcon size={16} /> Обновить
             </button>
@@ -222,6 +357,228 @@ export function OrderDetail() {
           </>
         }
       />
+
+      {!terminal || order.status === 'rejected' ? (
+        <div className="order-progress">
+          {STEPS.map((step, index) => (
+            <div
+              key={step.code}
+              className={`order-progress-step${
+                index < currentStep || order.status === 'done' ? ' is-done' : ''
+              }${index === currentStep ? ' is-current' : ''}`}
+            >
+              <span>{index + 1}</span>
+              <strong>{step.label}</strong>
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      {showConsole ? (
+        <section className={`card printer-console status-${order.status}`}>
+          <div className="console-head">
+            <div>
+              <span className="eyebrow">Пульт печатника</span>
+              <h2>{order.number} · {statusLabel(order.status)}</h2>
+            </div>
+            <div className="console-head-actions">
+              <a className="btn btn-soft btn-sm" href={ordersApi.archiveUrl(order.id)}>
+                <DownloadIcon size={16} /> Скачать архив
+              </a>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setDeclineOpen((value) => !value)}
+              >
+                <AlertIcon size={16} /> Отказаться
+              </button>
+            </div>
+          </div>
+
+          <div className="console-body">
+            <ol className="console-steps">
+              <li className={`console-step${order.status === 'new' ? ' is-current' : ' is-done'}`}>
+                <span className="console-dot" />
+                <div className="console-step-body">
+                  <strong>Новая заявка</strong>
+                  <small>Проверьте материал и габариты, выберите принтер.</small>
+                  {order.status === 'new' ? (
+                    <div className="console-action">
+                      <select
+                        className="select select-sm"
+                        value={acceptPrinterId}
+                        onChange={(event) =>
+                          setAcceptPrinterId(event.target.value ? Number(event.target.value) : '')
+                        }
+                      >
+                        <option value="">Выберите принтер</option>
+                        {printerChoices.map(({ printer, fit }) => (
+                          <option key={printer.id} value={printer.id} disabled={!fit.fits}>
+                            {printer.name} · {printerSizeLabel(printer)}
+                            {fit.fits ? '' : ' · не подходит'}
+                          </option>
+                        ))}
+                      </select>
+                      {fittingPrinters.length === 0 ? (
+                        <span className="hint">
+                          Нет активного принтера под материал и габариты. Сообщите администратору.
+                        </span>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={consoleBusy || acceptPrinterId === ''}
+                        onClick={acceptOrder}
+                      >
+                        <CheckIcon size={15} /> Принять заказ
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </li>
+
+              <li
+                className={`console-step${
+                  order.status === 'accepted' ? ' is-current' : currentStep > 1 ? ' is-done' : ''
+                }`}
+              >
+                <span className="console-dot" />
+                <div className="console-step-body">
+                  <strong>В работе</strong>
+                  <small>
+                    {order.printer ? `Принтер: ${order.printer.name}` : 'Принтер не назначен'}
+                  </small>
+                  {order.status === 'accepted' ? (
+                    <div className="console-action">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={consoleBusy}
+                        onClick={startOrder}
+                      >
+                        <PrinterIcon size={15} /> Начать печать
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </li>
+
+              <li
+                className={`console-step${
+                  order.status === 'printing' ? ' is-current' : order.status === 'done' ? ' is-done' : ''
+                }`}
+              >
+                <span className="console-dot" />
+                <div className="console-step-body">
+                  <strong>Печать</strong>
+                  <small>
+                    {order.print_minutes ? `Оценка: ${formatDuration(order.print_minutes)}` : 'Время не рассчитано'}
+                  </small>
+                  {order.status === 'printing' ? (
+                    <div className="console-action">
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={consoleBusy}
+                        onClick={finishOrder}
+                      >
+                        <CheckIcon size={15} /> Завершить
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              </li>
+
+              <li className={`console-step${order.status === 'done' ? ' is-current is-done' : ''}`}>
+                <span className="console-dot" />
+                <div className="console-step-body">
+                  <strong>Готово</strong>
+                  <small>Клиент забирает деталь в мастерской.</small>
+                </div>
+              </li>
+            </ol>
+
+            <div className="console-side">
+              <label className="field">
+                <span>Комментарий клиенту</span>
+                <textarea
+                  className="textarea"
+                  rows={3}
+                  maxLength={2000}
+                  placeholder="Например: модель проверена, начну завтра утром"
+                  value={consoleComment}
+                  onChange={(event) => setConsoleComment(event.target.value)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-soft btn-sm btn-block"
+                disabled={consoleBusy || !consoleComment.trim()}
+                onClick={sendComment}
+              >
+                Сохранить комментарий
+              </button>
+
+              {declineOpen ? (
+                <div className="decline-panel">
+                  <label className="field">
+                    <span>Причина отказа</span>
+                    <select
+                      className="select select-sm"
+                      value={declineReason}
+                      onChange={(event) => setDeclineReason(event.target.value)}
+                    >
+                      {(declineReasons.length
+                        ? declineReasons
+                        : Object.entries(DECLINE_FALLBACK).map(([code, label]) => ({ code, label }))
+                      ).map((reason) => (
+                        <option key={reason.code} value={reason.code}>
+                          {reason.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="field">
+                    <span>Комментарий</span>
+                    <textarea
+                      className="textarea"
+                      rows={2}
+                      maxLength={2000}
+                      placeholder="Что именно не подошло"
+                      value={declineComment}
+                      onChange={(event) => setDeclineComment(event.target.value)}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm btn-block"
+                    disabled={consoleBusy}
+                    onClick={submitDecline}
+                  >
+                    Отправить отказ
+                  </button>
+                </div>
+              ) : null}
+
+              <ul className="console-facts">
+                <li>
+                  <WeightIcon size={15} /> {formatWeight(order.weight_g)} · {order.quantity} шт
+                </li>
+                <li>
+                  <ClockIcon size={15} /> {formatDuration(order.print_minutes)}
+                </li>
+                <li>
+                  <CoinsIcon size={15} /> {formatCredits(order.price_credits)} · {formatRub(order.price_rub)}
+                </li>
+                <li>
+                  <FileIcon size={15} /> {order.files.length}{' '}
+                  {plural(order.files.length, 'файл', 'файла', 'файлов')}
+                </li>
+              </ul>
+            </div>
+          </div>
+        </section>
+      ) : null}
 
       <div className="detail-layout">
         <div className="detail-main">
@@ -265,8 +622,11 @@ export function OrderDetail() {
             <div className="section-head">
               <div>
                 <h2>Файлы</h2>
-                <p>Скачать можно в исходном формате.</p>
+                <p>Скачать можно в исходном формате или одним архивом.</p>
               </div>
+              <a className="btn btn-soft btn-sm" href={ordersApi.archiveUrl(order.id)}>
+                <DownloadIcon size={15} /> Всё в ZIP
+              </a>
             </div>
             <div className="download-list">
               {order.files.map((file) => (
@@ -275,7 +635,7 @@ export function OrderDetail() {
                   <div className="download-copy">
                     <strong>{file.orig_filename}</strong>
                     <span>
-                      {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
+                      {file.quantity} шт. · {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
                       {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
                     </span>
                   </div>
@@ -301,7 +661,7 @@ export function OrderDetail() {
           {order.admin_note && !isAdmin ? (
             <section className="card comment-card admin-note-card">
               <h2>
-                <InfoIcon size={18} /> Сообщение оператора
+                <InfoIcon size={18} /> Сообщение печатника
               </h2>
               <p>{order.admin_note}</p>
             </section>
@@ -375,35 +735,64 @@ export function OrderDetail() {
               </div>
               <div>
                 <dt>Принтер</dt>
-                <dd>{order.printer?.name ?? 'подберёт оператор'}</dd>
+                <dd>{order.printer?.name ?? 'подберёт печатник'}</dd>
               </div>
               <div>
                 <dt>Постобработка</dt>
                 <dd>
                   {order.postprocessing.length
                     ? order.postprocessing
-                        .map((code) => FALLBACK_CATALOG.postprocessing.find((item) => item.code === code)?.label ?? code)
+                        .map(
+                          (code) =>
+                            FALLBACK_CATALOG.postprocessing.find((item) => item.code === code)?.label ??
+                            code,
+                        )
                         .join(', ')
                     : 'нет'}
                 </dd>
               </div>
             </dl>
 
+            {order.spool ? (
+              <div className="spool-note">
+                <WeightIcon size={16} />
+                <div>
+                  <strong>Материал заказчика</strong>
+                  <span>
+                    Катушка #{order.spool.id} · {formatWeight(order.spool.weight_g)} · осталось{' '}
+                    {formatWeight(order.spool.remaining_g)}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
+            {order.decline_reason ? (
+              <div className="decline-note">
+                <AlertIcon size={16} />
+                <div>
+                  <strong>Причина отказа</strong>
+                  <span>{DECLINE_FALLBACK[order.decline_reason] ?? order.decline_reason}</span>
+                </div>
+              </div>
+            ) : null}
+
             <div className="payment-box">
               <div className="wallet-line">
                 <span>
                   <CoinsIcon size={15} /> Стоимость
                 </span>
-                <b>{order.billing === 'quota' ? '0 кр.' : formatCredits(order.price_credits)}</b>
+                <b>
+                  {formatRub(order.price_rub)} · {formatCredits(order.price_credits)}
+                </b>
               </div>
               <span className="hint">
-                {order.billing === 'quota'
-                  ? 'Входит в бесплатную квоту сотрудника'
+                {order.billing === 'spool'
+                  ? 'Пластик заказчика: оплачиваются работа и постобработка'
                   : order.billing === 'credits'
                     ? order.charged
                       ? 'Списано с баланса кредитов'
                       : 'Спишется при принятии заявки'
-                    : 'Оплата согласуется с оператором'}
+                    : 'Оплата согласуется с печатником'}
               </span>
             </div>
 
@@ -423,7 +812,7 @@ export function OrderDetail() {
                 <PrinterIcon size={17} />
                 <div>
                   <strong>Проверка и очередь</strong>
-                  <span>Оператор проверит меш и размещение</span>
+                  <span>Печатник проверит меш и размещение</span>
                 </div>
               </li>
               <li>

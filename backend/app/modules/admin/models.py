@@ -27,15 +27,10 @@ class AdminUsersOut(BaseModel):
 
 
 class AdminUserUpdateIn(BaseModel):
-    role: RoleName | None = None
+    roles: list[RoleName] | None = None
     is_active: bool | None = None
 
 
 class CreditsResultOut(BaseModel):
     user_id: int
     balance_credits: int
-
-
-class QuotaChangeResultOut(BaseModel):
-    user_id: int
-    remaining: float | None = None

@@ -4,9 +4,11 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+DemoRole = Literal["student", "staff", "modeler", "printer", "admin"]
+
 
 class DemoLoginIn(BaseModel):
-    role: Literal["student", "staff", "admin"] = "student"
+    role: DemoRole = "student"
 
 
 class AuthConfigOut(BaseModel):
@@ -14,9 +16,9 @@ class AuthConfigOut(BaseModel):
     demo_mode: bool
     google_enabled: bool
     telegram_bot_username: str | None = None
-    assistant_enabled: bool
     welcome_credits: int
-    staff_monthly_quota_g: int
+    staff_welcome_credits: int
+    credit_rub_rate: float
     public_url: str
 
 

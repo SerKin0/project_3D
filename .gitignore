@@ -19,3 +19,11 @@ screens/
 .pytest_cache/
 .ruff_cache/
 .DS_Store
+
+docs/_build/
+docs/.theme/
+.tmp/
+backend/demo*.db
+backend/demo_uploads/
+backend/tmp_uploads/
+backend/tmp_smoke.py

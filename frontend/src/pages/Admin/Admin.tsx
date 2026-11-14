@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { adminApi, formatApiError, printersApi } from '../../api/client'
+import { adminApi, formatApiError, materialsApi, printersApi, workshopApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import {
-  formatCredits,
   formatDuration,
+  formatNumber,
+  formatRub,
   formatWeight,
-  roleLabel,
+  rolesLabel,
 } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
 import type {
   AdminStats,
   AdminUser,
+  Material,
   OrderStatus,
   OrderSummary,
   Printer,
   PrinterInput,
   Role,
+  Spool,
 } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorBanner, Spinner } from '../../components/ui/Feedback'
@@ -36,13 +39,15 @@ import {
   WeightIcon,
 } from '../../components/ui/icons'
 
-type Tab = 'overview' | 'orders' | 'users' | 'printers'
+type Tab = 'overview' | 'orders' | 'users' | 'printers' | 'materials' | 'spools'
 
 const TABS: { code: Tab; label: string }[] = [
   { code: 'overview', label: 'Сводка' },
   { code: 'orders', label: 'Заявки' },
   { code: 'users', label: 'Пользователи' },
   { code: 'printers', label: 'Принтеры' },
+  { code: 'materials', label: 'Материалы' },
+  { code: 'spools', label: 'Катушки' },
 ]
 
 const STATUS_FILTERS: { code: 'all' | OrderStatus; label: string }[] = [
@@ -52,6 +57,14 @@ const STATUS_FILTERS: { code: 'all' | OrderStatus; label: string }[] = [
   { code: 'printing', label: 'Печатаются' },
   { code: 'done', label: 'Готовые' },
   { code: 'rejected', label: 'Отклонённые' },
+]
+
+const ROLE_OPTIONS: { code: Role; label: string }[] = [
+  { code: 'student', label: 'Студент' },
+  { code: 'staff', label: 'Сотрудник' },
+  { code: 'modeler', label: 'Моделист' },
+  { code: 'printer', label: 'Печатник' },
+  { code: 'admin', label: 'Админ' },
 ]
 
 function materialLabel(code: string): string {
@@ -67,28 +80,39 @@ export function Admin() {
   const [orders, setOrders] = useState<OrderSummary[]>([])
   const [users, setUsers] = useState<AdminUser[]>([])
   const [printers, setPrinters] = useState<Printer[]>([])
+  const [materials, setMaterials] = useState<Material[]>([])
+  const [spools, setSpools] = useState<Spool[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const [orderFilter, setOrderFilter] = useState<'all' | OrderStatus>('all')
   const [userQuery, setUserQuery] = useState('')
+  const [printerQuery, setPrinterQuery] = useState('')
   const [editingPrinter, setEditingPrinter] = useState<Printer | null>(null)
   const [creatingPrinter, setCreatingPrinter] = useState(false)
+  const [spoolBusy, setSpoolBusy] = useState<number | null>(null)
+
+  const isAdmin = me?.user.role === 'admin' || me?.user.roles?.includes('admin')
 
   const load = useCallback(async () => {
     setLoading(true)
     setError('')
     try {
-      const [statsData, ordersData, usersData, printersData] = await Promise.all([
-        adminApi.stats(),
-        adminApi.orders(),
-        adminApi.users(),
-        printersApi.list(true),
-      ])
+      const [statsData, ordersData, usersData, printersData, materialsData, spoolsData] =
+        await Promise.all([
+          adminApi.stats(),
+          adminApi.orders(),
+          adminApi.users(),
+          printersApi.list(true),
+          materialsApi.get(),
+          workshopApi.spools('offered').catch(() => []),
+        ])
       setStats(statsData)
       setOrders(ordersData)
       setUsers(usersData.items)
       setPrinters(printersData)
+      setMaterials(materialsData.materials)
+      setSpools(spoolsData)
     } catch (failure) {
       setError(formatApiError(failure))
     } finally {
@@ -125,7 +149,46 @@ export function Admin() {
     setPrinters(await printersApi.list(true))
   }
 
-  if (me?.user.role !== 'admin') {
+  const reloadMaterials = async () => {
+    const data = await materialsApi.get()
+    setMaterials(data.materials)
+  }
+
+  const acceptSpool = async (spool: Spool) => {
+    setSpoolBusy(spool.id)
+    try {
+      await workshopApi.acceptSpool(spool.id)
+      push(
+        spool.mode === 'credits'
+          ? `Принято: начислено ${spool.value_credits} кр., пластик на склад`
+          : 'Катушка принята для заказов клиента',
+        'success',
+      )
+      setSpools((current) => current.filter((item) => item.id !== spool.id))
+      await reloadMaterials()
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setSpoolBusy(null)
+    }
+  }
+
+  const declineSpool = async (spool: Spool) => {
+    const reason = window.prompt('Причина отказа', 'Не подходит материал или состояние катушки')
+    if (!reason) return
+    setSpoolBusy(spool.id)
+    try {
+      await workshopApi.declineSpool(spool.id, reason)
+      setSpools((current) => current.filter((item) => item.id !== spool.id))
+      push('Катушка отклонена', 'info')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setSpoolBusy(null)
+    }
+  }
+
+  if (!isAdmin) {
     return (
       <div className="page">
         <ErrorBanner message="Недостаточно прав" />
@@ -144,13 +207,21 @@ export function Admin() {
       (item.user.email ?? '').toLowerCase().includes(query)
     )
   })
+  const filteredPrinters = printers.filter((printer) => {
+    const query = printerQuery.trim().toLowerCase()
+    if (!query) return true
+    return [printer.name, printer.owner_name, printer.notes, ...printer.materials]
+      .join(' ')
+      .toLowerCase()
+      .includes(query)
+  })
 
   return (
     <div className="page admin-page">
       <PageHeader
         eyebrow="Админка"
         title="Операции и привилегии"
-        subtitle="Очередь заявок, роли пользователей, квоты и парк принтеров."
+        subtitle="Очередь, роли, склад материалов, катушки и парк принтеров."
         actions={
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load()} disabled={loading}>
             <RotateIcon size={16} /> Обновить
@@ -168,6 +239,9 @@ export function Admin() {
           >
             {item.label}
             {item.code === 'orders' && stats?.new ? <span className="tab-count">{stats.new}</span> : null}
+            {item.code === 'spools' && spools.length ? (
+              <span className="tab-count">{spools.length}</span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -225,6 +299,13 @@ export function Admin() {
               <strong>{formatWeight(stats.done_grams_month)}</strong>
               <span>напечатано за месяц</span>
             </article>
+            <article className="stat-card">
+              <span className="stat-icon stat-brand">
+                <CoinsIcon size={20} />
+              </span>
+              <strong>{stats.credits_balance_total}</strong>
+              <span>кредитов у пользователей</span>
+            </article>
           </div>
 
           <section className="card admin-table-card">
@@ -245,6 +326,7 @@ export function Admin() {
                     <th>Пользователь</th>
                     <th>Материал</th>
                     <th>Вес</th>
+                    <th>Стоимость</th>
                     <th>Статус</th>
                     <th>Действия</th>
                   </tr>
@@ -261,6 +343,7 @@ export function Admin() {
                       <td>{order.user.full_name}</td>
                       <td>{materialLabel(order.material)}</td>
                       <td>{formatWeight(order.weight_g)}</td>
+                      <td>{formatRub(order.price_rub)}</td>
                       <td>
                         <StatusBadge status={order.status} small />
                       </td>
@@ -349,7 +432,13 @@ export function Admin() {
                       </td>
                       <td>
                         <div className="table-tags">
-                          <span>{order.billing === 'quota' ? 'квота' : formatCredits(order.price_credits)}</span>
+                          <span>
+                            {order.billing === 'spool'
+                              ? 'своя катушка'
+                              : order.billing === 'credits'
+                                ? `${formatRub(order.price_rub)} · ${order.price_credits} кр.`
+                                : 'по согласованию'}
+                          </span>
                         </div>
                       </td>
                       <td>
@@ -423,6 +512,7 @@ export function Admin() {
                 <UserRow
                   key={item.user.id}
                   item={item}
+                  creditRate={me?.credit_rub_rate ?? 2}
                   onUpdated={(updated) =>
                     setUsers((current) =>
                       current.map((row) => (row.user.id === updated.user.id ? updated : row)),
@@ -439,7 +529,15 @@ export function Admin() {
       {tab === 'printers' ? (
         <div className="printers-admin">
           <div className="admin-toolbar">
-            <span className="hint">Размеры в миллиметрах. Материалы — из каталога.</span>
+            <div className="search-box">
+              <SearchIcon size={17} />
+              <input
+                className="input"
+                placeholder="Название, владелец, материал"
+                value={printerQuery}
+                onChange={(event) => setPrinterQuery(event.target.value)}
+              />
+            </div>
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -469,7 +567,7 @@ export function Admin() {
           ) : null}
 
           <div className="printer-grid">
-            {printers.map((printer) => (
+            {filteredPrinters.map((printer) => (
               <article className={`printer-card${printer.is_active ? '' : ' is-off'}`} key={printer.id}>
                 <div className="printer-head">
                   <span className="printer-icon">
@@ -534,6 +632,93 @@ export function Admin() {
           </div>
         </div>
       ) : null}
+
+      {tab === 'materials' ? (
+        <section className="card">
+          <div className="section-head">
+            <div>
+              <h2>Склад и профили материалов</h2>
+              <p>
+                Остаток, производитель, цена за килограмм и параметры как в профиле филамента
+                OrcaSlicer.
+              </p>
+            </div>
+          </div>
+          <div className="material-admin-list">
+            {materials.map((material) => (
+              <MaterialRow
+                key={material.code}
+                material={material}
+                onSaved={(updated) =>
+                  setMaterials((current) =>
+                    current.map((item) => (item.code === updated.code ? updated : item)),
+                  )
+                }
+              />
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {tab === 'spools' ? (
+        <section className="card">
+          <div className="section-head">
+            <div>
+              <h2>Катушки на приём</h2>
+              <p>
+                Режим «кредиты» зачисляет стоимость пластика на баланс и добавляет граммы на склад.
+                Режим «для заказов» оставляет катушку за клиентом.
+              </p>
+            </div>
+          </div>
+          {spools.length === 0 ? (
+            <EmptyState
+              icon={<WeightIcon size={22} />}
+              title="Нет новых предложений"
+              text="Клиент может предложить катушку со страницы профиля."
+            />
+          ) : (
+            <div className="spool-admin-list">
+              {spools.map((spool) => (
+                <article className="spool-admin-row" key={spool.id}>
+                  <div className="spool-admin-main">
+                    <span className="spool-material">{materialLabel(spool.material)}</span>
+                    <div>
+                      <strong>
+                        {formatNumber(spool.weight_g)} г · {spool.user.full_name}
+                      </strong>
+                      <span>
+                        {spool.mode === 'credits'
+                          ? `обмен на ${spool.value_credits} кр. (${formatRub(spool.value_rub)})`
+                          : `для заказов клиента · ${formatRub(spool.value_rub)}`}
+                      </span>
+                    </div>
+                  </div>
+                  {spool.note ? <p className="hint">{spool.note}</p> : null}
+                  <div className="row-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={spoolBusy === spool.id}
+                      onClick={() => void acceptSpool(spool)}
+                    >
+                      <CoinsIcon size={15} /> Принять
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      disabled={spoolBusy === spool.id}
+                      onClick={() => void declineSpool(spool)}
+                    >
+                      Отклонить
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </section>
+      ) : null}
     </div>
   )
 }
@@ -552,26 +737,32 @@ function statusLabel(status: OrderStatus): string {
 
 function UserRow({
   item,
+  creditRate,
   onUpdated,
   onRefresh,
 }: {
   item: AdminUser
+  creditRate: number
   onUpdated: (updated: AdminUser) => void
   onRefresh: () => void
 }) {
   const { push } = useToast()
-  const [panel, setPanel] = useState<'credits' | 'quota' | null>(null)
+  const [panel, setPanel] = useState<'credits' | null>(null)
   const [amount, setAmount] = useState('50')
-  const [quotaAmount, setQuotaAmount] = useState('50')
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
 
-  const changeRole = async (role: Role) => {
+  const toggleRole = async (role: Role) => {
+    const current = new Set<Role>([...(item.user.roles as Role[]), item.user.role])
+    if (role === 'student') return
+    if (current.has(role)) current.delete(role)
+    else current.add(role)
+    current.add('student')
     setBusy(true)
     try {
-      const updated = await adminApi.updateUser(item.user.id, { role })
+      const updated = await adminApi.updateUser(item.user.id, { roles: Array.from(current) })
       onUpdated(updated)
-      push(`Роль: ${roleLabel(role)}`, 'success')
+      push(`Роли: ${rolesLabel(updated.user.roles, updated.user.role)}`, 'success')
     } catch (failure) {
       push(formatApiError(failure), 'error')
     } finally {
@@ -605,25 +796,6 @@ function UserRow({
       setPanel(null)
       setReason('')
       push(`Начислено ${delta} кр.`, 'success')
-    } catch (failure) {
-      push(formatApiError(failure), 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const grantQuota = async () => {
-    const delta = Number(quotaAmount)
-    if (!Number.isFinite(delta) || delta === 0) {
-      push('Укажите ненулевую корректировку в граммах', 'error')
-      return
-    }
-    setBusy(true)
-    try {
-      await adminApi.adjustQuota(item.user.id, delta, reason)
-      setPanel(null)
-      setReason('')
-      push('Квота скорректирована', 'success')
       onRefresh()
     } catch (failure) {
       push(formatApiError(failure), 'error')
@@ -631,6 +803,8 @@ function UserRow({
       setBusy(false)
     }
   }
+
+  const activeRoles = new Set<string>([...(item.user.roles ?? []), item.user.role])
 
   return (
     <div className={`user-row${item.user.is_active ? '' : ' is-blocked'}`}>
@@ -642,17 +816,19 @@ function UserRow({
         </div>
       </div>
 
-      <div className="user-role">
-        <select
-          className="select select-sm"
-          value={item.user.role}
-          disabled={busy}
-          onChange={(event) => void changeRole(event.target.value as Role)}
-        >
-          <option value="student">Студент</option>
-          <option value="staff">Сотрудник</option>
-          <option value="admin">Админ</option>
-        </select>
+      <div className="user-roles">
+        {ROLE_OPTIONS.map((role) => (
+          <button
+            key={role.code}
+            type="button"
+            className={`role-toggle${activeRoles.has(role.code) ? ' is-active' : ''}`}
+            disabled={busy || role.code === 'student'}
+            title={role.code === 'student' ? 'Базовая роль есть у всех' : `Выдать роль «${role.label}»`}
+            onClick={() => void toggleRole(role.code)}
+          >
+            {role.label}
+          </button>
+        ))}
         <button type="button" className="link-btn" disabled={busy} onClick={() => void toggleActive()}>
           {item.user.is_active ? 'заблокировать' : 'разблокировать'}
         </button>
@@ -664,8 +840,8 @@ function UserRow({
           <strong>{item.balance_credits}</strong>
         </div>
         <div>
-          <span>Квота</span>
-          <strong>{item.quota ? `${item.quota.remaining} / ${item.quota.total} г` : '—'}</strong>
+          <span>В рублях</span>
+          <strong>{formatRub(item.balance_credits * creditRate)}</strong>
         </div>
         <div>
           <span>Заявок</span>
@@ -681,27 +857,18 @@ function UserRow({
         >
           <CoinsIcon size={14} /> Кредиты
         </button>
-        <button
-          type="button"
-          className={`btn btn-ghost btn-xs${panel === 'quota' ? ' is-active' : ''}`}
-          onClick={() => setPanel(panel === 'quota' ? null : 'quota')}
-        >
-          <WeightIcon size={14} /> Квота
-        </button>
       </div>
 
-      {panel ? (
+      {panel === 'credits' ? (
         <div className="user-panel">
           <div className="user-panel-fields">
             <label className="field">
-              <span>{panel === 'credits' ? 'Кредиты (+/−)' : 'Граммы (+/−)'}</span>
+              <span>Кредиты (+/−)</span>
               <input
                 className="input input-sm"
                 type="number"
-                value={panel === 'credits' ? amount : quotaAmount}
-                onChange={(event) =>
-                  panel === 'credits' ? setAmount(event.target.value) : setQuotaAmount(event.target.value)
-                }
+                value={amount}
+                onChange={(event) => setAmount(event.target.value)}
               />
             </label>
             <label className="field field-grow">
@@ -717,18 +884,105 @@ function UserRow({
               type="button"
               className="btn btn-primary btn-sm"
               disabled={busy}
-              onClick={() => void (panel === 'credits' ? grantCredits() : grantQuota())}
+              onClick={() => void grantCredits()}
             >
               {busy ? <span className="spinner spinner-light" /> : <CheckIcon size={15} />}
               Применить
             </button>
           </div>
-          {panel === 'quota' && !item.quota ? (
-            <span className="hint">Квота доступна только сотрудникам и администраторам.</span>
-          ) : null}
         </div>
       ) : null}
     </div>
+  )
+}
+
+function MaterialRow({
+  material,
+  onSaved,
+}: {
+  material: Material
+  onSaved: (updated: Material) => void
+}) {
+  const { push } = useToast()
+  const [stock, setStock] = useState(String(material.stock_g))
+  const [price, setPrice] = useState(String(material.price_per_kg_rub))
+  const [vendor, setVendor] = useState(material.vendor)
+  const [nozzle, setNozzle] = useState(material.nozzle_temp_c?.toString() ?? '')
+  const [bed, setBed] = useState(material.bed_temp_c?.toString() ?? '')
+  const [drying, setDrying] = useState(material.drying)
+  const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    setStock(String(material.stock_g))
+    setPrice(String(material.price_per_kg_rub))
+    setVendor(material.vendor)
+    setNozzle(material.nozzle_temp_c?.toString() ?? '')
+    setBed(material.bed_temp_c?.toString() ?? '')
+    setDrying(material.drying)
+  }, [material])
+
+  const save = async () => {
+    setBusy(true)
+    try {
+      const updated = await materialsApi.update(material.code, {
+        stock_g: Number(stock) || 0,
+        price_per_kg_rub: Number(price) || 1,
+        vendor,
+        nozzle_temp_c: nozzle === '' ? null : Number(nozzle),
+        bed_temp_c: bed === '' ? null : Number(bed),
+        drying,
+      })
+      onSaved(updated)
+      push(`${material.label}: сохранено`, 'success')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <article className="material-admin-row">
+      <div className="material-admin-head">
+        <div>
+          <strong>{material.label}</strong>
+          <span>{material.code}</span>
+        </div>
+        <span className={`l-stock-badge stock-${material.stock_status}`}>
+          {material.in_stock ? `${formatNumber(material.stock_g)} г` : 'нет'}
+        </span>
+      </div>
+      <div className="material-admin-fields">
+        <label className="field">
+          <span>Остаток, г</span>
+          <input className="input input-sm" type="number" min={0} value={stock} onChange={(e) => setStock(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Цена, ₽/кг</span>
+          <input className="input input-sm" type="number" min={1} value={price} onChange={(e) => setPrice(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Производитель</span>
+          <input className="input input-sm" value={vendor} onChange={(e) => setVendor(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Сопло, °C</span>
+          <input className="input input-sm" type="number" value={nozzle} onChange={(e) => setNozzle(e.target.value)} />
+        </label>
+        <label className="field">
+          <span>Стол, °C</span>
+          <input className="input input-sm" type="number" value={bed} onChange={(e) => setBed(e.target.value)} />
+        </label>
+        <label className="field field-grow">
+          <span>Сушка</span>
+          <input className="input input-sm" value={drying} onChange={(e) => setDrying(e.target.value)} />
+        </label>
+        <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void save()}>
+          {busy ? <span className="spinner spinner-light" /> : <CheckIcon size={15} />}
+          Сохранить
+        </button>
+      </div>
+    </article>
   )
 }
 
@@ -791,7 +1045,7 @@ function PrinterEditor({
       <div className="section-head">
         <div>
           <h2>{printer ? 'Редактировать принтер' : 'Новый принтер'}</h2>
-          <p>Габариты стола и доступные материалы влияют на проверку заявок.</p>
+          <p>Габариты стола и материалы влияют на то, какие заказы увидит печатник.</p>
         </div>
       </div>
       <div className="printer-form">

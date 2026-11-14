@@ -3,14 +3,36 @@ import type { Role } from '../types'
 export const ROLE_LABELS: Record<Role, string> = {
   student: 'Студент',
   staff: 'Сотрудник',
+  modeler: '3D-моделист',
+  printer: 'Печатник',
   admin: 'Администратор',
 }
 
 export const BILLING_LABELS: Record<string, string> = {
-  quota: 'По подписке',
   credits: 'Кредиты',
+  spool: 'Своя катушка',
   manual: 'По согласованию',
 }
+
+export const SPOOL_MODE_LABELS: Record<string, string> = {
+  credits: 'Обменять на кредиты',
+  print: 'Оставить для своих заказов',
+}
+
+export const SPOOL_STATUS_LABELS: Record<string, string> = {
+  offered: 'Ждёт приёма',
+  accepted: 'Принята',
+  declined: 'Отклонена',
+  cancelled: 'Отменена',
+}
+
+const rubFormatter = new Intl.NumberFormat('ru-RU', {
+  style: 'currency',
+  currency: 'RUB',
+  maximumFractionDigits: 0,
+})
+
+const numberFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
 
 export function formatDate(value: string | null | undefined, withTime = false): string {
   if (!value) return '—'
@@ -52,8 +74,29 @@ export function formatCredits(value: number): string {
   return `${value} кр.`
 }
 
+export function formatRub(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return rubFormatter.format(value)
+}
+
+export function formatNumber(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '—'
+  return numberFormatter.format(value)
+}
+
+export function formatPrice(credits: number, rub: number): string {
+  return `${formatRub(rub)} · ${credits} кр.`
+}
+
 export function roleLabel(role: string): string {
   return ROLE_LABELS[role as Role] ?? role
+}
+
+export function rolesLabel(roles: string[] | undefined, fallback: string): string {
+  if (!roles?.length) return roleLabel(fallback)
+  const priority: Role[] = ['admin', 'staff', 'printer', 'modeler', 'student']
+  const ordered = priority.filter((role) => roles.includes(role))
+  return ordered.map(roleLabel).join(' · ')
 }
 
 export function plural(count: number, one: string, few: string, many: string): string {

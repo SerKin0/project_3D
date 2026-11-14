@@ -16,13 +16,16 @@ from app.db.init_db import init_db
 from app.deps import CurrentUser
 from app.models import RpcBatchRequest, RpcRequest
 from app.modules.admin.controller import router as admin_router
-from app.modules.assistant.controller import router as assistant_router
 from app.modules.auth.controller import router as auth_router
-from app.modules.catalog.controller import router as catalog_router
 from app.modules.files.controller import router as files_router
+from app.modules.materials.controller import router as materials_router
 from app.modules.orders.controller import router as orders_router
 from app.modules.printers.controller import router as printers_router
+from app.modules.spools.controller import router as spools_router
+from app.modules.spools.controller import workshop_router as workshop_spools_router
+from app.modules.users.controller import modelers_router
 from app.modules.users.controller import router as users_router
+from app.modules.workshop.controller import router as workshop_router
 from app.rpc import dispatcher
 
 
@@ -56,11 +59,14 @@ def create_app() -> FastAPI:
     api = APIRouter(prefix="/api")
     api.include_router(auth_router)
     api.include_router(users_router)
+    api.include_router(modelers_router)
     api.include_router(files_router)
     api.include_router(orders_router)
     api.include_router(printers_router)
-    api.include_router(catalog_router)
-    api.include_router(assistant_router)
+    api.include_router(materials_router)
+    api.include_router(spools_router)
+    api.include_router(workshop_router)
+    api.include_router(workshop_spools_router)
     api.include_router(admin_router)
     application.include_router(api)
 

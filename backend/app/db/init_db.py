@@ -1,11 +1,13 @@
-"""Создание схемы и стартовых данных при запуске приложения."""
+"""Создание схемы, лёгкие миграции и стартовые данные."""
 
-from sqlalchemy import func, select
+from sqlalchemy import func, inspect, select, text
 
 from app.db.base import Base
 from app.db.connection import SessionLocal, engine
 from app.db.registry import *  # noqa: F401,F403  (регистрирует ORM-модели)
+from app.modules.materials import service as materials_service
 from app.modules.printers.orm import Printer
+from app.modules.users.orm import User, normalize_roles
 
 DEFAULT_PRINTERS = [
     {
@@ -40,14 +42,68 @@ DEFAULT_PRINTERS = [
     },
 ]
 
+# Колонки, которых не было в первой версии схемы. create_all не меняет
+# существующие таблицы, поэтому добавляем их вручную (SQLite/Postgres).
+_ADDED_COLUMNS: dict[str, dict[str, str]] = {
+    "users": {
+        "roles": "JSON",
+        "telegram_username": "VARCHAR(64)",
+        "contact_email": "VARCHAR(320)",
+        "contact_telegram": "VARCHAR(64)",
+        "modeler_bio": "TEXT DEFAULT ''",
+        "modeler_specialties": "JSON",
+        "portfolio_url": "VARCHAR(512)",
+    },
+    "orders": {
+        "price_rub": "INTEGER DEFAULT 0",
+        "spool_id": "INTEGER",
+        "decline_reason": "VARCHAR(40) DEFAULT ''",
+    },
+    "files": {
+        "quantity": "INTEGER DEFAULT 1",
+    },
+}
+
+
+def _apply_schema_patches(sync_connection) -> None:
+    inspector = inspect(sync_connection)
+    tables = set(inspector.get_table_names())
+    for table, columns in _ADDED_COLUMNS.items():
+        if table not in tables:
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        for name, ddl in columns.items():
+            if name in existing:
+                continue
+            sync_connection.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
+
 
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(_apply_schema_patches)
 
     async with SessionLocal() as session:
+        # Данные из схемы v0.1: заполняем новые JSON-поля.
+        legacy_users = list((await session.execute(select(User))).scalars().all())
+        for user in legacy_users:
+            changed = False
+            if not isinstance(user.roles, list):
+                user.roles = normalize_roles([user.role])
+                changed = True
+            if not isinstance(user.modeler_specialties, list):
+                user.modeler_specialties = []
+                changed = True
+            if user.modeler_bio is None:
+                user.modeler_bio = ""
+                changed = True
+            if changed:
+                session.add(user)
+        await session.commit()
+
         count = (await session.execute(select(func.count()).select_from(Printer))).scalar_one()
         if count == 0:
             for data in DEFAULT_PRINTERS:
                 session.add(Printer(**data, is_active=True))
             await session.commit()
+        await materials_service.seed_defaults(session)

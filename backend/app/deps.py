@@ -1,4 +1,4 @@
-"""FastAPI-зависимости: текущий пользователь и администратор."""
+"""FastAPI-зависимости: текущий пользователь, администратор, печатник."""
 
 from typing import Annotated
 
@@ -39,6 +39,17 @@ async def require_admin(user: User = Depends(get_current_user)) -> User:
     return user
 
 
+async def require_workshop(user: User = Depends(get_current_user)) -> User:
+    """Печатник или администратор: доступ к очереди мастерской."""
+    if not (user.is_admin or user.is_printer):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Доступно только печатникам и администраторам",
+        )
+    return user
+
+
 CurrentUser = Annotated[User, Depends(get_current_user)]
 AdminUser = Annotated[User, Depends(require_admin)]
+WorkshopUser = Annotated[User, Depends(require_workshop)]
 DbSession = Annotated[AsyncSession, Depends(get_db)]

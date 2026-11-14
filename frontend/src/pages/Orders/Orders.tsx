@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { formatApiError, ordersApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
-import { formatCredits, formatDate, formatWeight, plural } from '../../data/labels'
+import { formatDate, formatRub, formatWeight, plural } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
 import type { OrderSummary } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
@@ -167,10 +167,10 @@ export function Orders() {
               </div>
               <div className="order-card-foot">
                 <span className={`order-billing billing-${order.billing}`}>
-                  {order.billing === 'quota'
-                    ? 'по подписке'
+                  {order.billing === 'spool'
+                    ? 'своя катушка'
                     : order.billing === 'credits'
-                      ? formatCredits(order.price_credits)
+                      ? `${formatRub(order.price_rub)} · ${order.price_credits} кр.`
                       : 'по согласованию'}
                 </span>
                 {scope === 'all' ? <span className="order-owner">{order.user.full_name}</span> : null}

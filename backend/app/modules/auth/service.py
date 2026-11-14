@@ -1,13 +1,22 @@
 """Вход через демо-роли, Google и Telegram."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
 from app.modules.users import service as users_service
-from app.modules.users.orm import ROLE_ADMIN, ROLE_STAFF, ROLE_STUDENT, User
+from app.modules.users.orm import (
+    ROLE_ADMIN,
+    ROLE_MODELER,
+    ROLE_PRINTER,
+    ROLE_STAFF,
+    ROLE_STUDENT,
+    User,
+    normalize_roles,
+    primary_role,
+)
 
 
 class AuthError(Exception):
@@ -23,6 +32,10 @@ class DemoPersona:
     email: str
     full_name: str
     description: str
+    extra_roles: tuple[str, ...] = field(default_factory=tuple)
+    contact_telegram: str | None = None
+    modeler_specialties: tuple[str, ...] = field(default_factory=tuple)
+    modeler_bio: str = ""
 
 
 DEMO_PERSONAS: dict[str, DemoPersona] = {
@@ -30,19 +43,36 @@ DEMO_PERSONAS: dict[str, DemoPersona] = {
         role=ROLE_STUDENT,
         email="student@demo.local",
         full_name="Демо-студент",
-        description="Обычный пользователь: оплата кредитами",
+        description="Заказчик: оплата кредитами или своей катушкой",
     ),
     ROLE_STAFF: DemoPersona(
         role=ROLE_STAFF,
         email="staff@demo.local",
         full_name="Демо-сотрудник",
-        description="Сотрудник кафедры: 200 г PLA/PETG в месяц бесплатно",
+        description="Сотрудник кафедры: стартовый баланс кредитов",
+        contact_telegram="demo_staff",
+    ),
+    ROLE_MODELER: DemoPersona(
+        role=ROLE_MODELER,
+        email="modeler@demo.local",
+        full_name="Демо-моделист",
+        description="Разработка моделей: CAD, Blender, реверс-инжиниринг",
+        contact_telegram="demo_modeler",
+        modeler_specialties=("CAD", "Blender", "Реверс-инжиниринг"),
+        modeler_bio="Готовлю технические модели по чертежам и эскизам, печатаю прототипы.",
+    ),
+    ROLE_PRINTER: DemoPersona(
+        role=ROLE_PRINTER,
+        email="printer@demo.local",
+        full_name="Демо-печатник",
+        description="Мастерская: приём заказов, печать, отказ с причиной",
+        contact_telegram="demo_printer",
     ),
     ROLE_ADMIN: DemoPersona(
         role=ROLE_ADMIN,
         email="admin@demo.local",
         full_name="Демо-администратор",
-        description="Администратор: заявки, роли, принтеры, кредиты",
+        description="Администратор: заявки, роли, склад, кредиты",
     ),
 }
 
@@ -59,10 +89,18 @@ async def demo_login(db: AsyncSession, role: str) -> User:
         email=persona.email,
         full_name=persona.full_name,
     )
-    if user.role != persona.role:
-        user.role = persona.role
-        await db.commit()
-        await db.refresh(user)
+    roles = normalize_roles([persona.role])
+    user.roles = roles
+    user.role = primary_role(roles)
+    if persona.contact_telegram:
+        user.contact_telegram = persona.contact_telegram
+    if persona.modeler_specialties:
+        user.modeler_specialties = list(persona.modeler_specialties)
+    if persona.modeler_bio:
+        user.modeler_bio = persona.modeler_bio
+    await users_service.ensure_staff_bonus(db, user)
+    await db.commit()
+    await db.refresh(user)
     return user
 
 
@@ -90,6 +128,7 @@ async def telegram_login(db: AsyncSession, payload: dict) -> User:
         full_name=full_name,
         avatar_url=payload.get("photo_url"),
         telegram_id=telegram_id,
+        telegram_username=username or None,
     )
 
 

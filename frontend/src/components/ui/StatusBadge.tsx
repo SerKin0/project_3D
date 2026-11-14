@@ -20,8 +20,8 @@ export function StatusBadge({ status, small = false }: { status: string; small?:
 
 export function BillingBadge({ billing }: { billing: string }) {
   const map: Record<string, { label: string; tone: string }> = {
-    quota: { label: 'По подписке', tone: 'quota' },
     credits: { label: 'Кредиты', tone: 'credits' },
+    spool: { label: 'Своя катушка', tone: 'spool' },
     manual: { label: 'По согласованию', tone: 'manual' },
   }
   const meta = map[billing] ?? map.manual

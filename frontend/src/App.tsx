@@ -10,6 +10,8 @@ import { Orders } from './pages/Orders/Orders'
 import { OrderDetail } from './pages/OrderDetail/OrderDetail'
 import { Profile } from './pages/Profile/Profile'
 import { Admin } from './pages/Admin/Admin'
+import { Modelers } from './pages/Modelers/Modelers'
+import { Workshop } from './pages/Workshop/Workshop'
 import { NotFound } from './pages/NotFound'
 
 function FullPageLoader() {
@@ -34,7 +36,23 @@ function RequireAdmin({ children }: { children: ReactNode }) {
   const location = useLocation()
   if (loading) return <FullPageLoader />
   if (!me) return <Navigate to="/login" state={{ from: location.pathname }} replace />
-  if (me.user.role !== 'admin') return <Navigate to="/" replace />
+  if (me.user.role !== 'admin' && !me.user.roles?.includes('admin')) {
+    return <Navigate to="/" replace />
+  }
+  return <>{children}</>
+}
+
+function RequireWorkshop({ children }: { children: ReactNode }) {
+  const { me, loading } = useAuth()
+  const location = useLocation()
+  if (loading) return <FullPageLoader />
+  if (!me) return <Navigate to="/login" state={{ from: location.pathname }} replace />
+  const isWorkshop =
+    me.user.role === 'admin' ||
+    me.user.role === 'printer' ||
+    me.user.roles?.includes('admin') ||
+    me.user.roles?.includes('printer')
+  if (!isWorkshop) return <Navigate to="/" replace />
   return <>{children}</>
 }
 
@@ -47,6 +65,7 @@ export default function App() {
             <Route path="/login" element={<Login />} />
             <Route element={<AppLayout />}>
               <Route index element={<Landing />} />
+              <Route path="modelers" element={<Modelers />} />
               <Route
                 path="order/new"
                 element={
@@ -69,6 +88,14 @@ export default function App() {
                   <RequireAuth>
                     <OrderDetail />
                   </RequireAuth>
+                }
+              />
+              <Route
+                path="workshop"
+                element={
+                  <RequireWorkshop>
+                    <Workshop />
+                  </RequireWorkshop>
                 }
               />
               <Route

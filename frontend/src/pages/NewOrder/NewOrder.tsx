@@ -1,39 +1,43 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import {
-  assistantApi,
-  filesApi,
-  formatApiError,
-  materialsApi,
-  ordersApi,
-  printersApi,
-} from '../../api/client'
+import type { ReactNode } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
+import { filesApi, formatApiError, materialsApi, ordersApi, printersApi, spoolsApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import {
   formatDimensions,
   formatDuration,
   formatFileSize,
+  formatNumber,
+  formatRub,
   formatWeight,
 } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
+import { printerFit, printerSizeLabel } from '../../data/printers'
 import type {
   MaterialsCatalog,
   ModelFile,
   Printer,
+  PrinterFit,
   Quote,
+  Spool,
 } from '../../types'
 import { FileDropzone } from '../../components/file-dropzone/FileDropzone'
-import { LinkImport } from '../../components/file-dropzone/LinkImport'
-import { PageHeader } from '../../components/ui/PageHeader'
 import { ErrorBanner } from '../../components/ui/Feedback'
 import { useToast } from '../../components/ui/Toast'
 import {
   AlertIcon,
+  ArrowLeftIcon,
+  ArrowRightIcon,
   CheckIcon,
   CoinsIcon,
   CubeIcon,
+  DownloadIcon,
   FileIcon,
-  InfoIcon,
+  FlexIcon,
+  PrinterIcon,
+  SearchIcon,
+  ShieldIcon,
+  SlidersIcon,
   SparklesIcon,
   TrashIcon,
   WeightIcon,
@@ -46,11 +50,11 @@ interface FormState {
   color: string
   quality: string
   infill_pct: number
-  quantity: number
   postprocessing: string[]
   deadline: string
   comment: string
   printer_id: number | null
+  spool_id: number | null
 }
 
 interface UploadTask {
@@ -65,18 +69,68 @@ const DEFAULT_FORM: FormState = {
   material: 'PLA',
   color: 'black',
   quality: 'standard',
-  infill_pct: 15,
-  quantity: 1,
+  infill_pct: 10,
   postprocessing: [],
   deadline: '',
   comment: '',
   printer_id: null,
+  spool_id: null,
 }
 
-const SMART_EXAMPLES = [
-  'корпус для датчика, PETG, прочный, 2 шт',
-  'шестерёнка 40 мм, PLA, мелкие детали, чёрная',
-  'подставка под телефон, черновая печать',
+const STOCK_LABELS: Record<string, string> = {
+  in_stock: 'в наличии',
+  low: 'мало',
+  out: 'нет на складе',
+}
+
+type PurposeCode = 'decorative' | 'durable' | 'flexible' | 'custom'
+
+interface PurposePreset {
+  code: Exclude<PurposeCode, 'custom'>
+  label: string
+  material: string
+  infill_pct: number
+  quality: string
+  examples: string
+  icon: ReactNode
+}
+
+const PURPOSE_PRESETS: PurposePreset[] = [
+  {
+    code: 'decorative',
+    label: 'Декоративная',
+    material: 'PLA',
+    infill_pct: 10,
+    quality: 'standard',
+    examples: 'макеты, статуэтки, корпуса без нагрузки',
+    icon: <SparklesIcon size={22} />,
+  },
+  {
+    code: 'durable',
+    label: 'Прочная',
+    material: 'PETG',
+    infill_pct: 40,
+    quality: 'standard',
+    examples: 'кронштейны, шестерни, несущие детали',
+    icon: <ShieldIcon size={22} />,
+  },
+  {
+    code: 'flexible',
+    label: 'Гибкая',
+    material: 'TPU',
+    infill_pct: 15,
+    quality: 'standard',
+    examples: 'уплотнения, демпферы, чехлы',
+    icon: <FlexIcon size={22} />,
+  },
+]
+
+type Step = 1 | 2 | 3
+
+const STEP_LABELS: { code: Step; label: string; hint?: string }[] = [
+  { code: 1, label: 'Модели' },
+  { code: 2, label: 'Настройки', hint: 'необязательно' },
+  { code: 3, label: 'Подтверждение' },
 ]
 
 const ModelViewer = lazy(() =>
@@ -94,6 +148,7 @@ export function NewOrder() {
 
   const [catalog, setCatalog] = useState<MaterialsCatalog | null>(null)
   const [printers, setPrinters] = useState<Printer[]>([])
+  const [spools, setSpools] = useState<Spool[]>([])
   const [files, setFiles] = useState<ModelFile[]>([])
   const [uploads, setUploads] = useState<UploadTask[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
@@ -105,22 +160,18 @@ export function NewOrder() {
   const [quoteError, setQuoteError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [advancedOpen, setAdvancedOpen] = useState(false)
-
-  const [smartText, setSmartText] = useState('')
-  const [smartLoading, setSmartLoading] = useState(false)
-  const [smartNotes, setSmartNotes] = useState<string[]>([])
-  const [smartSource, setSmartSource] = useState<string | null>(null)
+  const [purpose, setPurpose] = useState<PurposeCode>('decorative')
+  const [printerQuery, setPrinterQuery] = useState('')
+  const [step, setStep] = useState<Step>(1)
+  const [quantities, setQuantities] = useState<Record<number, number>>({})
 
   useEffect(() => {
     materialsApi
       .get()
       .then(setCatalog)
       .catch(() => setError('Не удалось загрузить каталог материалов — обновите страницу'))
-    printersApi
-      .list()
-      .then(setPrinters)
-      .catch(() => undefined)
+    printersApi.list().then(setPrinters).catch(() => undefined)
+    spoolsApi.mine().then(setSpools).catch(() => undefined)
     filesApi
       .staged()
       .then((rows) => {
@@ -144,16 +195,35 @@ export function NewOrder() {
 
   const selectedMaterial = useMemo(
     () => cat.materials.find((material) => material.code === form.material),
-    [catalog, form.material],
+    [cat, form.material],
   )
   const selectedColor = useMemo(
     () => cat.colors.find((color) => color.code === form.color),
-    [catalog, form.color],
+    [cat, form.color],
   )
   const selectedQuality = useMemo(
     () => cat.qualities.find((quality) => quality.code === form.quality),
-    [catalog, form.quality],
+    [cat, form.quality],
   )
+
+  const availableSpools = useMemo(
+    () => spools.filter((spool) => spool.mode === 'print' && spool.status === 'accepted' && spool.remaining_g > 0),
+    [spools],
+  )
+  const compatibleSpools = useMemo(
+    () => availableSpools.filter((spool) => spool.material === form.material),
+    [availableSpools, form.material],
+  )
+  const selectedSpool = useMemo(
+    () => availableSpools.find((spool) => spool.id === form.spool_id) ?? null,
+    [availableSpools, form.spool_id],
+  )
+
+  useEffect(() => {
+    if (form.spool_id && !compatibleSpools.some((spool) => spool.id === form.spool_id)) {
+      setForm((current) => ({ ...current, spool_id: null }))
+    }
+  }, [compatibleSpools, form.spool_id])
 
   useEffect(() => {
     if (!files.length) {
@@ -171,9 +241,11 @@ export function NewOrder() {
           color: form.color,
           quality: form.quality,
           infill_pct: form.infill_pct,
-          quantity: form.quantity,
+          quantity: 1,
+          quantities: files.map((file) => quantities[file.id] ?? 1),
           postprocessing: form.postprocessing,
           printer_id: form.printer_id,
+          spool_id: form.spool_id,
         })
         .then((data) => {
           if (cancelled) return
@@ -196,13 +268,78 @@ export function NewOrder() {
     form.color,
     form.quality,
     form.infill_pct,
-    form.quantity,
+    quantities,
     form.postprocessing,
     form.printer_id,
+    form.spool_id,
   ])
+
+  const fitById = useMemo(() => {
+    const map = new Map<number, PrinterFit>()
+    if (quote?.printer_fits?.length) {
+      for (const fit of quote.printer_fits) map.set(fit.id, fit)
+    } else {
+      for (const printer of printers) {
+        const local = printerFit(printer, files, form.material)
+        map.set(printer.id, {
+          id: printer.id,
+          fits: local.fits,
+          material_ok: local.materialOk,
+          reasons: local.reasons,
+        })
+      }
+    }
+    return map
+  }, [quote, printers, files, form.material])
+
+  useEffect(() => {
+    if (form.printer_id == null) return
+    const fit = fitById.get(form.printer_id)
+    if (fit && !fit.fits) {
+      setForm((current) => ({ ...current, printer_id: null }))
+    }
+  }, [fitById, form.printer_id])
+
+  const filteredPrinters = useMemo(() => {
+    const query = printerQuery.trim().toLowerCase()
+    if (!query) return printers
+    return printers.filter((printer) =>
+      [
+        printer.name,
+        printer.owner_name,
+        printer.notes,
+        ...printer.materials.map(
+          (code) => FALLBACK_CATALOG.materials.find((item) => item.code === code)?.label ?? code,
+        ),
+      ]
+        .join(' ')
+        .toLowerCase()
+        .includes(query),
+    )
+  }, [printers, printerQuery])
+
+  const fittingCount = printers.filter((printer) => fitById.get(printer.id)?.fits).length
+
+  const fileQuantity = (fileId: number) => quantities[fileId] ?? 1
+  const totalQuantity = files.reduce((sum, file) => sum + fileQuantity(file.id), 0)
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }))
+    if (key === 'material' || key === 'infill_pct') {
+      setPurpose('custom')
+    }
+  }
+
+  const selectPurpose = (code: Exclude<PurposeCode, 'custom'>) => {
+    const preset = PURPOSE_PRESETS.find((item) => item.code === code)
+    if (!preset) return
+    setForm((current) => ({
+      ...current,
+      material: preset.material,
+      infill_pct: preset.infill_pct,
+      quality: preset.quality,
+    }))
+    setPurpose(code)
   }
 
   const notifyUploadFailure = (taskId: string, file: File, failure: unknown) => {
@@ -228,6 +365,7 @@ export function NewOrder() {
         })
         .then((record) => {
           setFiles((current) => [...current, record])
+          setQuantities((current) => ({ ...current, [record.id]: current[record.id] ?? 1 }))
           setActiveId((current) => current ?? record.id)
           setForm((current) =>
             current.title.trim()
@@ -254,46 +392,20 @@ export function NewOrder() {
     }
     const nextFiles = files.filter((item) => item.id !== file.id)
     setFiles(nextFiles)
+    setQuantities((current) => {
+      const next = { ...current }
+      delete next[file.id]
+      return next
+    })
     if (activeId === file.id) setActiveId(nextFiles[0]?.id ?? null)
     push('Файл удалён', 'info')
   }
 
-  const runSmart = async (textOverride?: string) => {
-    const text = (textOverride ?? smartText).trim()
-    if (!text) return
-    setSmartText(text)
-    setSmartLoading(true)
-    setSmartNotes([])
-    try {
-      const result = await assistantApi.suggest(text, files.map((file) => file.orig_filename))
-      const fields = result.fields
-      setForm((current) => {
-        const next = { ...current }
-        if (fields.title) next.title = fields.title
-        if (fields.comment) next.comment = fields.comment
-        if (fields.material) next.material = fields.material
-        if (fields.color) next.color = fields.color
-        if (fields.quality) next.quality = fields.quality
-        if (typeof fields.infill_pct === 'number') next.infill_pct = fields.infill_pct
-        if (typeof fields.quantity === 'number') next.quantity = fields.quantity
-        if (Array.isArray(fields.postprocessing)) next.postprocessing = fields.postprocessing
-        if (fields.deadline) next.deadline = fields.deadline
-        return next
-      })
-      setSmartSource(result.source)
-      setSmartNotes(result.notes)
-      push('Поля заполнены — проверьте расчёт', 'success')
-    } catch (failure) {
-      push(formatApiError(failure), 'error')
-    } finally {
-      setSmartLoading(false)
-    }
-  }
-
-  const submit = async (quick: boolean) => {
+  const submit = async () => {
     setError('')
     if (!files.length) {
       setError('Сначала загрузите файл модели — STL, OBJ или 3MF')
+      setStep(1)
       return
     }
     setSubmitting(true)
@@ -301,35 +413,22 @@ export function NewOrder() {
     const title = form.title.trim() || defaultTitle
 
     try {
-      const order = quick
-        ? await ordersApi.create({
-            file_ids: files.map((file) => file.id),
-            title,
-            comment: form.comment.trim(),
-            deadline: null,
-            quick: true,
-            material: 'PLA',
-            color: 'black',
-            quality: 'standard',
-            infill_pct: 15,
-            quantity: 1,
-            postprocessing: [],
-            printer_id: null,
-          })
-        : await ordersApi.create({
-            file_ids: files.map((file) => file.id),
-            title,
-            comment: form.comment.trim(),
-            deadline: form.deadline || null,
-            quick: false,
-            material: form.material,
-            color: form.color,
-            quality: form.quality,
-            infill_pct: form.infill_pct,
-            quantity: form.quantity,
-            postprocessing: form.postprocessing,
-            printer_id: form.printer_id,
-          })
+      const order = await ordersApi.create({
+        file_ids: files.map((file) => file.id),
+        title,
+        comment: form.comment.trim(),
+        deadline: form.deadline || null,
+        quick: false,
+        material: form.material,
+        color: form.color,
+        quality: form.quality,
+        infill_pct: form.infill_pct,
+        quantity: 1,
+        quantities: files.map((file) => quantities[file.id] ?? 1),
+        postprocessing: form.postprocessing,
+        printer_id: form.printer_id,
+        spool_id: form.spool_id,
+      })
       push(`Заявка ${order.number} создана`, 'success')
       navigate(`/orders/${order.id}`, { state: { created: true } })
     } catch (failure) {
@@ -341,248 +440,307 @@ export function NewOrder() {
   }
 
   const priceView = (current: Quote) => {
-    if (current.billing === 'quota') {
+    if (current.billing === 'spool') {
       return {
-        value: '0 кр.',
-        label: 'по подписке сотрудника',
-        note: 'Спишется из бесплатных граммов PLA/PETG',
+        value: formatRub(current.price_rub),
+        secondary: `${current.price_credits} кр.`,
+        label: 'работа; пластик заказчика',
+        note: `Спишется ${current.price_credits} кр. с баланса, материал не начисляется`,
       }
     }
     if (current.billing === 'credits') {
       return {
-        value: `${current.price_credits} кр.`,
+        value: formatRub(current.price_rub),
+        secondary: `${current.price_credits} кр.`,
         label: 'с баланса кредитов',
-        note: `Баланс: ${current.balance_credits} кр.`,
+        note: `Баланс: ${current.balance_credits} кр. · ${formatRub(current.balance_rub)}`,
       }
     }
     return {
       value: 'По согласованию',
+      secondary: formatRub(current.price_rub),
       label: 'оператор подтвердит оплату',
-      note: `Ориентир: ${current.price_credits} кр.`,
+      note: `Ориентир: ${formatRub(current.price_rub)} · ${current.price_credits} кр.`,
     }
   }
 
+  const goToStep = (next: Step) => {
+    if (next !== 1 && !files.length) {
+      setError('Сначала загрузите файл модели — STL, OBJ или 3MF')
+      setStep(1)
+      return
+    }
+    setError('')
+    setStep(next)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  const postLabel = (code: string) =>
+    cat.postprocessing.find((item) => item.code === code)?.label ?? code
+
+  const billingNote = quote
+    ? quote.billing === 'spool'
+      ? 'Пластик заказчика не начисляется — оплата работы с баланса'
+      : quote.billing === 'credits'
+        ? 'Оплата спишется с баланса кредитов'
+        : 'Оплата подтверждается оператором'
+    : ''
+
+  const canSubmit = !submitting && !quoteLoading && Boolean(quote?.can_place) && !quoteError
+
   return (
     <div className="page order-page">
-      <PageHeader
-        eyebrow="Новая заявка"
-        title="Что напечатаем?"
-        subtitle="Загрузите модель, проверьте её в 3D и отправьте заявку. Быстрый путь — одна кнопка."
-        actions={
-          me?.quota ? (
-            <span className="head-chip">
-              <WeightIcon size={16} /> Остаток подписки: {me.quota.remaining} г
-            </span>
-          ) : (
-            <span className="head-chip">
-              <CoinsIcon size={16} /> {me?.balance_credits ?? 0} кр.
-            </span>
-          )
-        }
-      />
-
       {error ? <ErrorBanner message={error} /> : null}
 
-      <section className="smart-bar card">
-        <div className="smart-bar-head">
-          <span className="smart-icon">
-            <SparklesIcon size={21} />
-          </span>
-          <div>
-            <strong>Опишите задачу одной фразой</strong>
-            <span>ИИ заполнит материал, цвет, количество и качество — останется проверить</span>
-          </div>
-          {smartSource ? (
-            <span className="smart-source">{smartSource === 'llm' ? 'ИИ' : 'локальный разбор'}</span>
-          ) : null}
-        </div>
-        <div className="smart-input-row">
-          <input
-            className="input"
-            placeholder="Например: корпус для датчика из PETG, прочный, 2 штуки, чёрный"
-            value={smartText}
-            onChange={(event) => setSmartText(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === 'Enter') void runSmart()
-            }}
-          />
-          <button
-            type="button"
-            className="btn btn-dark"
-            onClick={() => void runSmart()}
-            disabled={smartLoading || !smartText.trim()}
-          >
-            {smartLoading ? <span className="spinner spinner-light" /> : <SparklesIcon size={17} />}
-            Заполнить
-          </button>
-        </div>
-        <div className="smart-examples">
-          {SMART_EXAMPLES.map((example) => (
+      <ol className="wizard-steps">
+        {STEP_LABELS.map((item) => (
+          <li key={item.code}>
             <button
-              key={example}
               type="button"
-              className="smart-example"
-              onClick={() => void runSmart(example)}
-              disabled={smartLoading}
+              className={`wizard-step${step === item.code ? ' is-active' : ''}${
+                step > item.code ? ' is-done' : ''
+              }`}
+              onClick={() => goToStep(item.code)}
+              aria-current={step === item.code ? 'step' : undefined}
             >
-              {example}
+              <span className="wizard-step-num">
+                {step > item.code ? <CheckIcon size={14} /> : item.code}
+              </span>
+              <span className="wizard-step-copy">
+                <strong>{item.label}</strong>
+                {item.hint ? <small>{item.hint}</small> : null}
+              </span>
             </button>
-          ))}
-        </div>
-        {smartNotes.length ? (
-          <ul className="smart-notes">
-            {smartNotes.map((note) => (
-              <li key={note}>
-                <InfoIcon size={15} /> {note}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </section>
+          </li>
+        ))}
+      </ol>
 
-      <div className="order-layout">
-        <div className="order-main">
-          <section className="card upload-card">
-            <div className="section-head">
-              <div>
-                <h2>1. Модель</h2>
-                <p>Файлы можно добавлять по одному или пачкой. Каждый проверим автоматически.</p>
-              </div>
-              <span className="step-chip">STL · OBJ · 3MF</span>
-            </div>
-
-            <FileDropzone
-              onFiles={uploadFiles}
-              onError={(message) => push(message, 'error')}
-              disabled={submitting}
-            />
-
-            {uploads.length ? (
-              <div className="upload-list">
-                {uploads.map((task) => (
-                  <div className="upload-row" key={task.id}>
-                    <span className="file-ext">…</span>
-                    <div className="upload-main">
-                      <div className="upload-line">
-                        <strong>{task.name}</strong>
-                        <span>{task.error ? 'ошибка' : `${task.progress}%`}</span>
-                      </div>
-                      <div className="progress">
-                        <span style={{ width: `${task.error ? 100 : task.progress}%` }} />
-                      </div>
-                      {task.error ? <small className="file-error">{task.error}</small> : null}
-                    </div>
-                    {task.error ? (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="Убрать"
-                        onClick={() =>
-                          setUploads((current) => current.filter((item) => item.id !== task.id))
-                        }
-                      >
-                        <TrashIcon size={17} />
-                      </button>
-                    ) : null}
+      {step === 1 ? (
+        <div className="step1-layout">
+          <div className="step1-visual">
+            {activeFile ? (
+              <section className="card viewer-card">
+                <div className="viewer-card-head">
+                  <div>
+                    <h2>Предпросмотр</h2>
+                    <span className="hint">Проверьте форму и габариты перед отправкой</span>
                   </div>
-                ))}
-              </div>
-            ) : null}
-
-            {files.length ? (
-              <div className="file-list">
-                {files.map((file) => (
-                  <div
-                    key={file.id}
-                    className={`file-row${activeFile?.id === file.id ? ' is-active' : ''}`}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setActiveId(file.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' || event.key === ' ') setActiveId(file.id)
-                    }}
-                  >
-                    <span className="file-ext">{file.ext.replace('.', '').toUpperCase()}</span>
-                    <span className="file-main">
-                      <strong>{file.orig_filename}</strong>
-                      <small>
-                        {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
-                        {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
-                      </small>
-                      {file.parse_error ? <em className="file-error">{file.parse_error}</em> : null}
-                    </span>
-                    {activeFile?.id === file.id ? (
-                      <span className="file-active-mark">
-                        <CheckIcon size={16} />
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      title="Удалить файл"
-                      onClick={(event) => {
-                        event.stopPropagation()
-                        void removeFile(file)
-                      }}
-                    >
-                      <TrashIcon size={17} />
-                    </button>
-                  </div>
-                ))}
-                {restored ? <p className="hint">Ранее загруженные файлы восстановлены автоматически.</p> : null}
-              </div>
-            ) : null}
-          </section>
-
-          {activeFile ? (
-            <section className="card viewer-card">
-              <div className="viewer-card-head">
-                <div>
-                  <h2>Предпросмотр</h2>
-                  <span className="hint">Проверьте форму и габариты перед отправкой</span>
+                  <span className="viewer-badge">{activeFile.ext.replace('.', '').toUpperCase()}</span>
                 </div>
-                <span className="viewer-badge">{activeFile.ext.replace('.', '').toUpperCase()}</span>
+                {files.length > 1 ? (
+                  <div className="file-tabs">
+                    {files.map((file) => (
+                      <button
+                        key={file.id}
+                        type="button"
+                        className={`file-tab${activeFile.id === file.id ? ' is-active' : ''}`}
+                        onClick={() => setActiveId(file.id)}
+                      >
+                        {file.orig_filename}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                <Suspense
+                  fallback={
+                    <div className="viewer-loading">
+                      <span className="spinner" />
+                      <span>Загружаем 3D-просмотрщик…</span>
+                    </div>
+                  }
+                >
+                  <ModelViewer file={activeFile} colorHex={selectedColor?.hex ?? '#8b929e'} />
+                </Suspense>
+              </section>
+            ) : (
+              <section className="card viewer-card viewer-empty">
+                <CubeIcon size={38} />
+                <strong>Здесь появится предпросмотр</strong>
+                <span>Загрузите модель справа — покажем её в 3D.</span>
+              </section>
+            )}
+          </div>
+
+          <aside className="step1-params">
+            <section className="card upload-card">
+              <div className="section-head">
+                <div>
+                  <h2>1. Модели</h2>
+                  <p>Добавьте один или несколько файлов — каждый проверим автоматически.</p>
+                </div>
+                <span className="step-chip">STL · OBJ · 3MF</span>
               </div>
-              {files.length > 1 ? (
-                <div className="file-tabs">
-                  {files.map((file) => (
-                    <button
-                      key={file.id}
-                      type="button"
-                      className={`file-tab${activeFile.id === file.id ? ' is-active' : ''}`}
-                      onClick={() => setActiveId(file.id)}
-                    >
-                      {file.orig_filename}
-                    </button>
+
+              <FileDropzone
+                onFiles={uploadFiles}
+                onError={(message) => push(message, 'error')}
+                disabled={submitting}
+              />
+
+              {uploads.length ? (
+                <div className="upload-list">
+                  {uploads.map((task) => (
+                    <div className="upload-row" key={task.id}>
+                      <span className="file-ext">…</span>
+                      <div className="upload-main">
+                        <div className="upload-line">
+                          <strong>{task.name}</strong>
+                          <span>{task.error ? 'ошибка' : `${task.progress}%`}</span>
+                        </div>
+                        <div className="progress">
+                          <span style={{ width: `${task.error ? 100 : task.progress}%` }} />
+                        </div>
+                        {task.error ? <small className="file-error">{task.error}</small> : null}
+                      </div>
+                      {task.error ? (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          title="Убрать"
+                          onClick={() =>
+                            setUploads((current) => current.filter((item) => item.id !== task.id))
+                          }
+                        >
+                          <TrashIcon size={17} />
+                        </button>
+                      ) : null}
+                    </div>
                   ))}
                 </div>
               ) : null}
-              <Suspense
-                fallback={
-                  <div className="viewer-loading">
-                    <span className="spinner" />
-                    <span>Загружаем 3D-просмотрщик…</span>
-                  </div>
-                }
-              >
-                <ModelViewer file={activeFile} colorHex={selectedColor?.hex ?? '#8b929e'} />
-              </Suspense>
+
+              {files.length ? (
+                <div className="file-list">
+                  {files.map((file) => (
+                    <div
+                      key={file.id}
+                      className={`file-row${activeFile?.id === file.id ? ' is-active' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => setActiveId(file.id)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter' || event.key === ' ') setActiveId(file.id)
+                      }}
+                    >
+                      <span className="file-ext">{file.ext.replace('.', '').toUpperCase()}</span>
+                      <span className="file-main">
+                        <strong>{file.orig_filename}</strong>
+                        <small>
+                          {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
+                          {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
+                        </small>
+                        {file.parse_error ? <em className="file-error">{file.parse_error}</em> : null}
+                      </span>
+                      {activeFile?.id === file.id ? (
+                        <span className="file-active-mark">
+                          <CheckIcon size={16} />
+                        </span>
+                      ) : null}
+                      <div className="stepper file-qty" title="Количество копий">
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setQuantities((current) => ({
+                              ...current,
+                              [file.id]: Math.max(1, (current[file.id] ?? 1) - 1),
+                            }))
+                          }}
+                          aria-label="Меньше копий"
+                        >
+                          −
+                        </button>
+                        <span>{fileQuantity(file.id)}</span>
+                        <button
+                          type="button"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setQuantities((current) => ({
+                              ...current,
+                              [file.id]: Math.min(50, (current[file.id] ?? 1) + 1),
+                            }))
+                          }}
+                          aria-label="Больше копий"
+                        >
+                          +
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Удалить файл"
+                        onClick={(event) => {
+                          event.stopPropagation()
+                          void removeFile(file)
+                        }}
+                      >
+                        <TrashIcon size={17} />
+                      </button>
+                    </div>
+                  ))}
+                  {restored ? (
+                    <p className="hint">Ранее загруженные файлы восстановлены автоматически.</p>
+                  ) : null}
+                </div>
+              ) : null}
             </section>
-          ) : null}
 
-          <LinkImport
-            onImported={(file) => {
-              setFiles((current) => [...current, file])
-              setActiveId(file.id)
-            }}
-          />
+            <section className="card purpose-card">
+              <div className="section-head">
+                <div>
+                  <h2>2. Назначение</h2>
+                  <p>Пластик и заполнение подберутся автоматически.</p>
+                </div>
+              </div>
 
+              <div className="purpose-grid">
+                {PURPOSE_PRESETS.map((item) => (
+                  <button
+                    key={item.code}
+                    type="button"
+                    className={`purpose-option${purpose === item.code ? ' is-selected' : ''}`}
+                    title={item.examples}
+                    onClick={() => selectPurpose(item.code)}
+                  >
+                    <span className="purpose-icon">{item.icon}</span>
+                    <span className="purpose-copy">
+                      <strong>{item.label}</strong>
+                      <small>
+                        {item.material} · {item.infill_pct}%
+                      </small>
+                    </span>
+                  </button>
+                ))}
+              </div>
+
+              <div className="purpose-summary">
+                {purpose === 'custom' ? (
+                  <span className="purpose-summary-custom">
+                    <SlidersIcon size={15} /> Параметры настроены вручную
+                  </span>
+                ) : (
+                  <>
+                    <b>{selectedMaterial?.label ?? form.material}</b>
+                    <span>· {form.infill_pct}%</span>
+                    <span>· {selectedQuality?.label.toLowerCase() ?? 'стандарт'}</span>
+                    <span>· {selectedColor?.label.toLowerCase() ?? 'чёрный'}</span>
+                  </>
+                )}
+              </div>
+            </section>
+          </aside>
+        </div>
+      ) : null}
+
+      {step === 2 ? (
+        <div className="step2-column">
           <section className="card details-card">
             <div className="section-head">
               <div>
-                <h2>2. Параметры печати</h2>
-                <p>Разумные значения уже выбраны — меняйте только то, что важно.</p>
+                <h2>3. Точные настройки</h2>
+                <p>Можно оставить как есть — значения уже подобраны по назначению.</p>
               </div>
+              <span className="step-chip">необязательно</span>
             </div>
 
             <div className="field">
@@ -604,18 +762,46 @@ export function NewOrder() {
                   <button
                     key={material.code}
                     type="button"
-                    className={`material-option${form.material === material.code ? ' is-selected' : ''}`}
+                    className={`material-option${form.material === material.code ? ' is-selected' : ''}${
+                      material.in_stock ? '' : ' is-out'
+                    }`}
                     onClick={() => update('material', material.code)}
                   >
                     <span className="material-top">
                       <strong>{material.label}</strong>
-                      {material.quota ? <span className="material-badge">подписка</span> : null}
+                      <span className={`material-stock stock-${material.stock_status}`}>
+                        {STOCK_LABELS[material.stock_status]}
+                      </span>
                     </span>
-                    <span className="material-price">{material.price_per_g} кр/г</span>
+                    <span className="material-vendor">{material.vendor}</span>
+                    <span className="material-price">
+                      {formatRub(material.price_per_kg_rub)}/кг · {formatNumber(material.stock_g)} г
+                    </span>
                   </button>
                 ))}
               </div>
-              {selectedMaterial ? <p className="hint">{selectedMaterial.description}</p> : null}
+              {selectedMaterial ? (
+                <div className="material-detail">
+                  <p>{selectedMaterial.description}</p>
+                  <div className="material-params">
+                    <span>
+                      Производитель <b>{selectedMaterial.vendor}</b>
+                    </span>
+                    <span>
+                      Сопло <b>{selectedMaterial.nozzle_temp_c ?? '—'}°C</b>
+                    </span>
+                    <span>
+                      Стол <b>{selectedMaterial.bed_temp_c ?? '—'}°C</b>
+                    </span>
+                    <span>
+                      Камера <b>{selectedMaterial.chamber_required ? 'нужна' : 'не нужна'}</b>
+                    </span>
+                    <span>
+                      Сушка <b>{selectedMaterial.drying}</b>
+                    </span>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div className="field-row">
@@ -635,27 +821,6 @@ export function NewOrder() {
                   ))}
                 </div>
                 <span className="hint">{selectedColor?.label ?? 'Чёрный'}</span>
-              </div>
-
-              <div className="field field-quantity">
-                <label>Количество</label>
-                <div className="stepper">
-                  <button
-                    type="button"
-                    onClick={() => update('quantity', Math.max(1, form.quantity - 1))}
-                    aria-label="Меньше"
-                  >
-                    −
-                  </button>
-                  <span>{form.quantity}</span>
-                  <button
-                    type="button"
-                    onClick={() => update('quantity', Math.min(50, form.quantity + 1))}
-                    aria-label="Больше"
-                  >
-                    +
-                  </button>
-                </div>
               </div>
             </div>
 
@@ -706,264 +871,563 @@ export function NewOrder() {
               </div>
             </div>
 
-            <button
-              type="button"
-              className="advanced-toggle"
-              onClick={() => setAdvancedOpen((value) => !value)}
-              aria-expanded={advancedOpen}
-            >
-              {advancedOpen ? 'Свернуть дополнительные настройки' : 'Дополнительные настройки'}
-              <span>{advancedOpen ? '−' : '+'}</span>
-            </button>
-
-            {advancedOpen ? (
-              <div className="advanced-panel">
-                <div className="field-row">
-                  <div className="field">
-                    <label htmlFor="printer">Принтер</label>
-                    <select
-                      id="printer"
-                      className="select"
-                      value={form.printer_id ?? ''}
-                      onChange={(event) =>
-                        update('printer_id', event.target.value ? Number(event.target.value) : null)
-                      }
-                    >
-                      <option value="">Любой подходящий</option>
-                      {printers.map((printer) => (
-                        <option key={printer.id} value={printer.id}>
-                          {printer.name} · {printer.build_x}×{printer.build_y}×{printer.build_z} мм
-                          {printer.materials.includes(form.material) ? '' : ` · нет ${form.material}`}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="field">
-                    <label htmlFor="deadline">Нужно к дате</label>
-                    <input
-                      id="deadline"
-                      className="input"
-                      type="date"
-                      min={todayISO()}
-                      value={form.deadline}
-                      onChange={(event) => update('deadline', event.target.value)}
-                    />
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label>Постобработка</label>
-                  <div className="check-grid">
-                    {(cat.postprocessing ?? []).map((item) => {
-                      const checked = form.postprocessing.includes(item.code)
-                      return (
-                        <label key={item.code} className={`check-card${checked ? ' is-selected' : ''}`}>
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={() =>
-                              update(
-                                'postprocessing',
-                                checked
-                                  ? form.postprocessing.filter((code) => code !== item.code)
-                                  : [...form.postprocessing, item.code],
-                              )
-                            }
-                          />
-                          <span className="check-copy">
-                            <strong>{item.label}</strong>
-                            <small>{item.description}</small>
-                          </span>
-                          <span className="check-price">
-                            {item.price ? `+${item.price} кр.` : 'бесплатно'}
-                          </span>
-                        </label>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                <div className="field">
-                  <label htmlFor="comment">Комментарий оператору</label>
-                  <textarea
-                    id="comment"
-                    className="textarea"
-                    rows={3}
-                    maxLength={4000}
-                    placeholder="Назначение детали, важные размеры, пожелания по прочности"
-                    value={form.comment}
-                    onChange={(event) => update('comment', event.target.value)}
-                  />
-                </div>
-              </div>
-            ) : null}
-          </section>
-        </div>
-
-        <aside className="order-side">
-          <section className="card quote-card">
-            <div className="quote-head">
-              <h2>Расчёт</h2>
-              {quoteLoading ? <span className="spinner" /> : null}
+            <div className="field">
+              <label htmlFor="deadline">Нужно к дате</label>
+              <input
+                id="deadline"
+                className="input"
+                type="date"
+                min={todayISO()}
+                value={form.deadline}
+                onChange={(event) => update('deadline', event.target.value)}
+              />
             </div>
 
-            {quoteError ? <ErrorBanner message={quoteError} /> : null}
-
-            {!files.length ? (
-              <div className="quote-empty">
-                <CubeIcon size={28} />
-                <strong>Добавьте модель</strong>
-                <span>Вес и стоимость появятся сразу после загрузки файла.</span>
-              </div>
-            ) : quote ? (
-              <>
-                <div className={`quote-price quote-${quote.billing}`}>
-                  <span className="quote-price-value">{priceView(quote).value}</span>
-                  <span className="quote-price-label">{priceView(quote).label}</span>
-                  <span className="quote-price-note">{priceView(quote).note}</span>
-                </div>
-
-                <div className="quote-metrics">
-                  <div>
-                    <span>
-                      <WeightIcon size={15} /> Вес
-                    </span>
-                    <strong>{formatWeight(quote.weight_g)}</strong>
-                  </div>
-                  <div>
-                    <span>
-                      <ClockIcon size={15} /> Печать
-                    </span>
-                    <strong>{formatDuration(quote.print_minutes)}</strong>
-                  </div>
-                  <div>
-                    <span>
-                      <FileIcon size={15} /> Файлы
-                    </span>
-                    <strong>{quote.files_count}</strong>
-                  </div>
-                </div>
-
-                {quote.quota ? (
-                  <div className="quota-block">
-                    <div className="wallet-line">
-                      <span>Подписка сотрудника</span>
-                      <b>
-                        {quote.quota.remaining} / {quote.quota.total} г
-                      </b>
-                    </div>
-                    <div className="meter">
-                      <span
-                        style={{
-                          width: `${Math.min(100, (quote.quota.used / quote.quota.total) * 100)}%`,
-                        }}
+            <div className="field">
+              <label>Постобработка</label>
+              <div className="check-grid">
+                {(cat.postprocessing ?? []).map((item) => {
+                  const checked = form.postprocessing.includes(item.code)
+                  return (
+                    <label key={item.code} className={`check-card${checked ? ' is-selected' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          update(
+                            'postprocessing',
+                            checked
+                              ? form.postprocessing.filter((code) => code !== item.code)
+                              : [...form.postprocessing, item.code],
+                          )
+                        }
                       />
-                    </div>
-                    <span className="hint">
-                      Бесплатно до {quote.quota.total} г PLA/PETG в месяц. Осталось {quote.quota.remaining} г.
+                      <span className="check-copy">
+                        <strong>{item.label}</strong>
+                        <small>{item.description}</small>
+                      </span>
+                      <span className="check-price">
+                        {item.price_rub ? `+${formatRub(item.price_rub)}` : 'бесплатно'}
+                      </span>
+                    </label>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="comment">Комментарий печатнику</label>
+              <textarea
+                id="comment"
+                className="textarea"
+                rows={3}
+                maxLength={4000}
+                placeholder="Назначение детали, важные размеры, пожелания по прочности"
+                value={form.comment}
+                onChange={(event) => update('comment', event.target.value)}
+              />
+            </div>
+          </section>
+
+          <section className="card printer-picker-card">
+            <div className="section-head">
+              <div>
+                <h2>4. Принтер</h2>
+                <p>
+                  Подходит {fittingCount} из {printers.length}. Слишком большие модели не предлагаются,
+                  причина видна на карточке.
+                </p>
+              </div>
+              <PrinterIcon size={22} />
+            </div>
+
+            <div className="search-box printer-search">
+              <SearchIcon size={17} />
+              <input
+                className="input"
+                placeholder="Поиск по названию, владельцу или материалу"
+                value={printerQuery}
+                onChange={(event) => setPrinterQuery(event.target.value)}
+              />
+            </div>
+
+            <div className="printer-choice-grid">
+              <button
+                type="button"
+                className={`printer-choice${form.printer_id === null ? ' is-selected' : ''}`}
+                onClick={() => update('printer_id', null)}
+              >
+                <span className="printer-choice-icon">
+                  <PrinterIcon size={18} />
+                </span>
+                <span className="printer-choice-copy">
+                  <strong>Любой подходящий</strong>
+                  <small>Мастерская выберет сама</small>
+                </span>
+              </button>
+
+              {filteredPrinters.map((printer) => {
+                const fit = fitById.get(printer.id)
+                const fits = fit?.fits ?? true
+                const reasons = fit?.reasons ?? []
+                return (
+                  <button
+                    key={printer.id}
+                    type="button"
+                    className={`printer-choice${form.printer_id === printer.id ? ' is-selected' : ''}${
+                      fits ? '' : ' is-disabled'
+                    }`}
+                    disabled={!fits}
+                    title={fits ? printer.notes || 'Подходит для этой модели' : reasons.join('; ')}
+                    onClick={() => update('printer_id', printer.id)}
+                  >
+                    <span className="printer-choice-icon">
+                      <PrinterIcon size={18} />
                     </span>
-                  </div>
-                ) : null}
+                    <span className="printer-choice-copy">
+                      <strong>{printer.name}</strong>
+                      <small>
+                        {printerSizeLabel(printer)} · {printer.owner_name || 'без владельца'}
+                      </small>
+                      <span className="printer-choice-materials">
+                        {printer.materials.map((code) => (
+                          <span key={code}>{code}</span>
+                        ))}
+                      </span>
+                      {!fits ? (
+                        <span className="printer-reason">
+                          <AlertIcon size={13} /> {reasons[0] ?? 'не подходит по размерам'}
+                        </span>
+                      ) : (
+                        <span className="printer-fit-ok">
+                          <CheckIcon size={13} /> подходит
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
 
-                {quote.warnings.length ? (
-                  <ul className="warnings">
-                    {quote.warnings.map((warning) => (
-                      <li key={warning}>
-                        <AlertIcon size={15} />
-                        <span>{warning}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
+            {filteredPrinters.length === 0 ? (
+              <p className="hint">По запросу ничего не найдено. Очистите поиск.</p>
+            ) : null}
 
+            {selectedSpool ? (
+              <p className="hint">
+                Для катушки заказчика выбран принтер:{' '}
+                {printers.find((printer) => printer.id === form.printer_id)?.name ?? 'любой подходящий'}.
+              </p>
+            ) : null}
+          </section>
+
+          {availableSpools.length ? (
+            <section className="card spool-card">
+              <div className="section-head">
+                <div>
+                  <h2>5. Материал заказчика</h2>
+                  <p>
+                    Если вы передали катушку мастерской, пластик не оплачивается — только работа и
+                    постобработка.
+                  </p>
+                </div>
+                <WeightIcon size={22} />
+              </div>
+
+              <div className="spool-switch">
                 <button
                   type="button"
-                  className="btn btn-primary btn-block btn-lg"
-                  onClick={() => void submit(false)}
-                  disabled={submitting || quoteLoading || !quote.can_place}
+                  className={`spool-option${form.spool_id === null ? ' is-selected' : ''}`}
+                  onClick={() => update('spool_id', null)}
                 >
-                  {submitting ? <span className="spinner spinner-light" /> : <CheckIcon size={18} />}
-                  Оформить заявку
+                  <CoinsIcon size={17} />
+                  <span>
+                    <strong>Оплатить пластик</strong>
+                    <small>Материал войдёт в стоимость</small>
+                  </span>
                 </button>
-                <p className="quote-note">
-                  Итоговый вес и срок подтвердит оператор после проверки модели. Оплата — после согласования.
-                </p>
-              </>
-            ) : (
-              <div className="quote-empty">
-                <span className="spinner" />
-                <span>Считаем стоимость…</span>
+                <button
+                  type="button"
+                  className={`spool-option${form.spool_id !== null ? ' is-selected' : ''}`}
+                  disabled={compatibleSpools.length === 0}
+                  onClick={() => {
+                    if (compatibleSpools[0]) update('spool_id', compatibleSpools[0].id)
+                  }}
+                >
+                  <WeightIcon size={17} />
+                  <span>
+                    <strong>Своя катушка</strong>
+                    <small>
+                      {compatibleSpools.length
+                        ? `${compatibleSpools.length} подходящих`
+                        : `нет катушек ${form.material}`}
+                    </small>
+                  </span>
+                </button>
               </div>
-            )}
-          </section>
 
-          <section className="card quick-card">
-            <span className="quick-icon">
-              <SparklesIcon size={20} />
-            </span>
-            <h3>Быстрый заказ</h3>
-            <p>PLA · стандарт · 1 шт · чёрный. Один клик — и заявка у оператора.</p>
-            <button
-              type="button"
-              className="btn btn-dark btn-block"
-              onClick={() => void submit(true)}
-              disabled={submitting || !files.length}
-            >
-              Оформить за 1 клик
-            </button>
-            <span className="hint">Детали можно уточнить в комментарии</span>
-          </section>
-
-          <section className="card steps-card">
-            <h3>Что дальше</h3>
-            <ol className="mini-steps">
-              <li>
-                <span>1</span>
-                <div>
-                  <strong>Оператор проверит модель</strong>
-                  <small>Объём, поддержки, размещение на столе</small>
+              {form.spool_id !== null ? (
+                <div className="field">
+                  <label htmlFor="spool">Катушка</label>
+                  <select
+                    id="spool"
+                    className="select"
+                    value={form.spool_id ?? ''}
+                    onChange={(event) =>
+                      update('spool_id', event.target.value ? Number(event.target.value) : null)
+                    }
+                  >
+                    {compatibleSpools.map((spool) => (
+                      <option key={spool.id} value={spool.id}>
+                        {spool.material} · осталось {formatNumber(spool.remaining_g)} г из {spool.weight_g} г
+                      </option>
+                    ))}
+                  </select>
+                  {selectedSpool ? (
+                    <span className="hint">
+                      Катушка #{selectedSpool.id} принята мастерской ·{' '}
+                      {formatNumber(selectedSpool.remaining_g)} г доступно
+                    </span>
+                  ) : null}
+                  {compatibleSpools.length === 0 ? (
+                    <span className="hint">
+                      Для {selectedMaterial?.label ?? form.material} нет принятых катушек. Передайте
+                      катушку в <Link to="/profile">профиле</Link>.
+                    </span>
+                  ) : null}
                 </div>
-              </li>
-              <li>
-                <span>2</span>
-                <div>
-                  <strong>Заявка встанет в очередь</strong>
-                  <small>Срок зависит от принтера и загрузки</small>
-                </div>
-              </li>
-              <li>
-                <span>3</span>
-                <div>
-                  <strong>Заберёте готовую деталь</strong>
-                  <small>Кафедра или колливинг ННГУ</small>
-                </div>
-              </li>
-            </ol>
-          </section>
-        </aside>
-      </div>
-
-      {files.length ? (
-        <div className="mobile-order-bar">
-          <div className="mobile-order-price">
-            <strong>{quote ? priceView(quote).value : '…'}</strong>
-            <span>
-              {quote
-                ? `${formatWeight(quote.weight_g)} · ${formatDuration(quote.print_minutes)}`
-                : 'Считаем стоимость'}
-            </span>
-          </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => void submit(false)}
-            disabled={submitting || quoteLoading || !quote?.can_place}
-          >
-            {submitting ? <span className="spinner spinner-light" /> : <CheckIcon size={17} />}
-            Оформить
-          </button>
+              ) : null}
+            </section>
+          ) : (
+            <section className="card spool-card spool-promo">
+              <WeightIcon size={24} />
+              <div>
+                <h2>Есть своя катушка?</h2>
+                <p>
+                  Передайте её мастерской: пластик не будет входить в стоимость печати, а при обмене
+                  на кредиты мы зачислим его стоимость по цене за килограмм.
+                </p>
+              </div>
+              <Link to="/profile" className="btn btn-soft btn-sm">
+                Добавить катушку
+              </Link>
+            </section>
+          )}
         </div>
       ) : null}
+
+      {step === 3 ? (
+        <div className="order-layout">
+          <div className="order-main">
+            <section className="card confirm-card">
+              <div className="section-head">
+                <div>
+                  <h2>Подтверждение</h2>
+                  <p>Проверьте детали перед отправкой. Чек можно скачать в PDF.</p>
+                </div>
+                <CheckIcon size={22} />
+              </div>
+
+              <div className="receipt" id="order-receipt">
+                <div className="receipt-head">
+                  <div>
+                    <span className="receipt-org">3D-печать · ННГУ</span>
+                    <h3>Предварительный чек заказа</h3>
+                  </div>
+                  <div className="receipt-meta">
+                    <span>{new Date().toLocaleDateString('ru-RU')}</span>
+                    <span>{me?.user.full_name ?? 'Заказчик'}</span>
+                  </div>
+                </div>
+
+                <table className="receipt-models">
+                  <thead>
+                    <tr>
+                      <th>№</th>
+                      <th>Модель</th>
+                      <th>Кол-во</th>
+                      <th>Габариты</th>
+                      <th>Размер файла</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {files.map((file, index) => (
+                      <tr key={file.id}>
+                        <td>{index + 1}</td>
+                        <td>
+                          <b>{file.orig_filename}</b>
+                          <small>
+                            {file.ext.replace('.', '').toUpperCase()}
+                            {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
+                          </small>
+                        </td>
+                        <td>{fileQuantity(file.id)}</td>
+                        <td>{formatDimensions(file.bbox)}</td>
+                        <td>{formatFileSize(file.size_bytes)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                <div className="receipt-params">
+                  <div>
+                    <span>Материал</span>
+                    <b>{selectedMaterial?.label ?? form.material}</b>
+                  </div>
+                  <div>
+                    <span>Цвет</span>
+                    <b>{selectedColor?.label ?? form.color}</b>
+                  </div>
+                  <div>
+                    <span>Качество</span>
+                    <b>{selectedQuality?.label ?? form.quality}</b>
+                  </div>
+                  <div>
+                    <span>Заполнение</span>
+                    <b>{form.infill_pct}%</b>
+                  </div>
+                  <div>
+                    <span>Всего копий</span>
+                    <b>{totalQuantity} шт.</b>
+                  </div>
+                  {form.postprocessing.length ? (
+                    <div>
+                      <span>Постобработка</span>
+                      <b>{form.postprocessing.map(postLabel).join(', ')}</b>
+                    </div>
+                  ) : null}
+                  {form.deadline ? (
+                    <div>
+                      <span>Срок</span>
+                      <b>{new Date(form.deadline).toLocaleDateString('ru-RU')}</b>
+                    </div>
+                  ) : null}
+                </div>
+
+                {quote?.breakdown.length ? (
+                  <table className="receipt-breakdown">
+                    <tbody>
+                      {quote.breakdown.map((item) => (
+                        <tr key={item.label}>
+                          <td>{item.label}</td>
+                          <td>{formatRub(item.rub)}</td>
+                          <td>{item.credits} кр.</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                ) : null}
+
+                <div className="receipt-total">
+                  <span>{billingNote}</span>
+                  <b>{quote ? formatRub(quote.price_rub) : '—'}</b>
+                  <small>{quote ? `${quote.price_credits} кр.` : ''}</small>
+                </div>
+
+                {quote && (quote.weight_g != null || quote.print_minutes != null) ? (
+                  <div className="receipt-estimate">
+                    Вес ≈ {formatWeight(quote.weight_g)} · печать ≈ {formatDuration(quote.print_minutes)}
+                  </div>
+                ) : null}
+
+                <p className="receipt-foot">
+                  Номер заявки будет присвоен после отправки. Итоговый вес и срок подтвердит печатник
+                  после проверки модели.
+                </p>
+              </div>
+
+              <div className="confirm-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => window.print()}
+                  disabled={!files.length}
+                >
+                  <DownloadIcon size={17} /> Скачать чек (PDF)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-lg"
+                  onClick={() => void submit()}
+                  disabled={!canSubmit}
+                >
+                  {submitting ? <span className="spinner spinner-light" /> : <CheckIcon size={18} />}
+                  Отправить заявку
+                </button>
+              </div>
+            </section>
+          </div>
+
+          <aside className="order-side">
+            <section className="card quote-card">
+              <div className="quote-head">
+                <h2>Расчёт</h2>
+                {quoteLoading ? <span className="spinner" /> : null}
+              </div>
+
+              {quoteError ? <ErrorBanner message={quoteError} /> : null}
+
+              {!files.length ? (
+                <div className="quote-empty">
+                  <CubeIcon size={28} />
+                  <strong>Добавьте модель</strong>
+                  <span>Вес и стоимость появятся сразу после загрузки файла.</span>
+                </div>
+              ) : quote ? (
+                <>
+                  <div className={`quote-price quote-${quote.billing}`}>
+                    <span className="quote-price-value">{priceView(quote).value}</span>
+                    <span className="quote-price-secondary">{priceView(quote).secondary}</span>
+                    <span className="quote-price-label">{priceView(quote).label}</span>
+                    <span className="quote-price-note">{priceView(quote).note}</span>
+                  </div>
+
+                  <div className="quote-metrics">
+                    <div>
+                      <span>
+                        <WeightIcon size={15} /> Вес
+                      </span>
+                      <strong>{formatWeight(quote.weight_g)}</strong>
+                    </div>
+                    <div>
+                      <span>
+                        <ClockIcon size={15} /> Печать
+                      </span>
+                      <strong>{formatDuration(quote.print_minutes)}</strong>
+                    </div>
+                    <div>
+                      <span>
+                        <FileIcon size={15} /> Файлы
+                      </span>
+                      <strong>{quote.files_count}</strong>
+                    </div>
+                  </div>
+
+                  {quote.breakdown.length ? (
+                    <ul className="quote-breakdown">
+                      {quote.breakdown.map((item) => (
+                        <li key={item.label}>
+                          <span>{item.label}</span>
+                          <b>
+                            {formatRub(item.rub)}
+                            <small>{item.credits} кр.</small>
+                          </b>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+
+                  {quote.warnings.length ? (
+                    <ul className="warnings">
+                      {quote.warnings.map((warning) => (
+                        <li key={warning}>
+                          <AlertIcon size={15} />
+                          <span>{warning}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </>
+              ) : (
+                <div className="quote-empty">
+                  <span className="spinner" />
+                  <span>Считаем стоимость…</span>
+                </div>
+              )}
+            </section>
+
+            <section className="card steps-card">
+              <h3>Что дальше</h3>
+              <ol className="mini-steps">
+                <li>
+                  <span>1</span>
+                  <div>
+                    <strong>Печатник проверит модель</strong>
+                    <small>Объём, поддержки, размещение на столе</small>
+                  </div>
+                </li>
+                <li>
+                  <span>2</span>
+                  <div>
+                    <strong>Заявка встанет в очередь</strong>
+                    <small>Срок зависит от принтера и загрузки</small>
+                  </div>
+                </li>
+                <li>
+                  <span>3</span>
+                  <div>
+                    <strong>Заберёте готовую деталь</strong>
+                    <small>Кафедра или колливинг ННГУ</small>
+                  </div>
+                </li>
+              </ol>
+            </section>
+          </aside>
+        </div>
+      ) : null}
+
+      <div className="order-bar">
+        <div className="order-bar-price">
+          {files.length ? (
+            <>
+              <small>Оценка</small>
+              <strong>{quote ? formatRub(quote.price_rub) : quoteLoading ? '…' : '—'}</strong>
+            </>
+          ) : (
+            <small>Загрузите модель, чтобы увидеть цену</small>
+          )}
+        </div>
+        <div className="order-bar-actions">
+          {step === 1 ? (
+            <>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => goToStep(2)}
+                disabled={!files.length}
+              >
+                Настройки
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => goToStep(3)}
+                disabled={!files.length}
+              >
+                Далее
+                <ArrowRightIcon size={17} />
+              </button>
+            </>
+          ) : null}
+          {step === 2 ? (
+            <>
+              <button type="button" className="btn btn-ghost" onClick={() => goToStep(1)}>
+                <ArrowLeftIcon size={17} /> Назад
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => goToStep(3)}>
+                Далее
+                <ArrowRightIcon size={17} />
+              </button>
+            </>
+          ) : null}
+          {step === 3 ? (
+            <>
+              <button type="button" className="btn btn-ghost" onClick={() => goToStep(2)}>
+                <ArrowLeftIcon size={17} /> Назад
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void submit()}
+                disabled={!canSubmit}
+              >
+                {submitting ? <span className="spinner spinner-light" /> : <CheckIcon size={17} />}
+                Оформить
+              </button>
+            </>
+          ) : null}
+        </div>
+      </div>
     </div>
   )
 }

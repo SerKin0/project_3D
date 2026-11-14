@@ -14,7 +14,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "3D-печать ННГУ"
-    app_version: str = "0.1.0"
+    app_version: str = "0.2.0"
     environment: str = "development"
 
     # Публичный адрес фронтенда (через него же проксируется /api)
@@ -34,18 +34,22 @@ class Settings(BaseSettings):
     max_analyze_mb: int = 80
 
     demo_mode: bool = True
+
+    # Экономика: кредиты — единственная внутренняя валюта.
+    # 1 кредит = credit_rub_rate рублей; цены считаются от рублей.
+    credit_rub_rate: float = 2.0
+    machine_hour_rub: float = 15.0
+    min_price_rub: float = 20.0
+
     welcome_credits: int = 100
-    staff_monthly_quota_g: int = 200
+    # Стартовый баланс сотрудника вместо прежней «200 г бесплатно».
+    staff_welcome_credits: int = 1500
 
     google_client_id: str | None = None
     google_client_secret: str | None = None
 
     telegram_bot_token: str | None = None
     telegram_bot_username: str | None = None
-
-    llm_api_key: str | None = None
-    llm_base_url: str = "https://openrouter.ai/api/v1"
-    llm_model: str = "openai/gpt-4o-mini"
 
     admin_emails: str = ""
 
@@ -64,10 +68,6 @@ class Settings(BaseSettings):
     @property
     def telegram_configured(self) -> bool:
         return bool(self.telegram_bot_token and self.telegram_bot_username)
-
-    @property
-    def assistant_configured(self) -> bool:
-        return bool(self.llm_api_key)
 
     @property
     def max_upload_bytes(self) -> int:

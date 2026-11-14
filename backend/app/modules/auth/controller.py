@@ -26,9 +26,9 @@ async def auth_config() -> AuthConfigOut:
         demo_mode=settings.demo_mode,
         google_enabled=settings.google_configured,
         telegram_bot_username=settings.telegram_bot_username if settings.telegram_configured else None,
-        assistant_enabled=settings.assistant_configured,
         welcome_credits=settings.welcome_credits,
-        staff_monthly_quota_g=settings.staff_monthly_quota_g,
+        staff_welcome_credits=settings.staff_welcome_credits,
+        credit_rub_rate=settings.credit_rub_rate,
         public_url=settings.public_url,
     )
 

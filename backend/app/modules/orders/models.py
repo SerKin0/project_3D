@@ -7,10 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.modules.files.models import FileOut
 from app.modules.printers.models import PrinterOut
-from app.modules.users.models import QuotaOut, UserShort
+from app.modules.spools.models import SpoolOut
+from app.modules.users.models import UserShort
 
 OrderStatus = Literal["new", "accepted", "printing", "done", "rejected", "cancelled"]
-Billing = Literal["quota", "credits", "manual"]
+Billing = Literal["credits", "spool", "manual"]
 
 
 class OrderDraftIn(BaseModel):
@@ -20,8 +21,12 @@ class OrderDraftIn(BaseModel):
     quality: str = Field("standard", max_length=20)
     infill_pct: int = Field(15, ge=5, le=100)
     quantity: int = Field(1, ge=1, le=50)
+    # Количество копий для каждого файла (параллельно file_ids).
+    # Если не задано, используется общее quantity для всех моделей.
+    quantities: list[int] = Field(default_factory=list, max_length=30)
     postprocessing: list[str] = Field(default_factory=list, max_length=10)
     printer_id: int | None = None
+    spool_id: int | None = None
 
 
 class QuoteIn(OrderDraftIn):
@@ -30,19 +35,36 @@ class QuoteIn(OrderDraftIn):
 
 class BreakdownItemOut(BaseModel):
     label: str
-    credits: float
+    rub: float = 0
+    credits: float = 0
+
+
+class PrinterFitOut(BaseModel):
+    id: int
+    fits: bool
+    material_ok: bool
+    reasons: list[str] = Field(default_factory=list)
 
 
 class QuoteOut(BaseModel):
     weight_g: float | None = None
     price_credits: int = 0
+    price_rub: int = 0
+    material_rub: float = 0
+    machine_rub: float = 0
+    postprocessing_rub: float = 0
+    credit_rub_rate: float = 2.0
     print_minutes: int | None = None
     billing: Billing = "manual"
     amount_due_credits: int = 0
+    amount_due_rub: int = 0
     balance_credits: int = 0
-    quota: QuotaOut | None = None
+    balance_rub: float = 0
+    own_material: bool = False
+    spool_id: int | None = None
     warnings: list[str] = Field(default_factory=list)
     breakdown: list[BreakdownItemOut] = Field(default_factory=list)
+    printer_fits: list[PrinterFitOut] = Field(default_factory=list)
     files_count: int = 0
     can_place: bool = False
 
@@ -81,8 +103,11 @@ class OrderOut(BaseModel):
     charged: bool
     weight_g: float | None = None
     price_credits: int
+    price_rub: int
     print_minutes: int | None = None
     deadline: date | None = None
+    spool_id: int | None = None
+    decline_reason: str = ""
     created_at: datetime
     updated_at: datetime
     user: UserShort
@@ -93,6 +118,7 @@ class OrderDetailOut(OrderOut):
     comment: str
     admin_note: str
     printer: PrinterOut | None = None
+    spool: SpoolOut | None = None
     events: list[OrderEventOut] = Field(default_factory=list)
 
 

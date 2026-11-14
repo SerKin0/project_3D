@@ -1,6 +1,6 @@
 import { NavLink, Link } from 'react-router-dom'
 import { useAuth, initials } from '../../context/AuthContext'
-import { roleLabel } from '../../data/labels'
+import { rolesLabel } from '../../data/labels'
 import {
   CubeIcon,
   HomeIcon,
@@ -10,6 +10,8 @@ import {
   UserIcon,
   CoinsIcon,
   ArrowRightIcon,
+  PrinterIcon,
+  SparklesIcon,
 } from '../ui/icons'
 
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -17,6 +19,10 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
 
   const linkClass = ({ isActive }: { isActive: boolean }) =>
     `sidebar-link${isActive ? ' is-active' : ''}`
+
+  const roles = me?.user.roles ?? (me ? [me.user.role] : [])
+  const canWorkshop =
+    roles.includes('admin') || roles.includes('printer') || me?.user.role === 'printer'
 
   return (
     <aside className={`sidebar${open ? ' is-open' : ''}`}>
@@ -30,7 +36,6 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
         </span>
       </Link>
 
-      <div className="sidebar-section-label">Рабочее пространство</div>
       <nav className="sidebar-nav">
         <NavLink to="/" end className={linkClass} onClick={onClose}>
           <HomeIcon size={19} />
@@ -44,11 +49,21 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
           <ListIcon size={19} />
           <span>Мои заявки</span>
         </NavLink>
+        {canWorkshop ? (
+          <NavLink to="/workshop" className={linkClass} onClick={onClose}>
+            <PrinterIcon size={19} />
+            <span>Мастерская</span>
+          </NavLink>
+        ) : null}
+        <NavLink to="/modelers" className={linkClass} onClick={onClose}>
+          <SparklesIcon size={19} />
+          <span>Моделисты</span>
+        </NavLink>
         <NavLink to="/profile" className={linkClass} onClick={onClose}>
           <UserIcon size={19} />
           <span>Профиль и баланс</span>
         </NavLink>
-        {me?.user.role === 'admin' ? (
+        {me?.user.role === 'admin' || roles.includes('admin') ? (
           <NavLink to="/admin" className={linkClass} onClick={onClose}>
             <ShieldIcon size={19} />
             <span>Админка</span>
@@ -69,32 +84,19 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
             <span className="avatar avatar-sm">{initials(me.user.full_name)}</span>
             <span className="sidebar-user-text">
               <strong>{me.user.full_name || 'Пользователь'}</strong>
-              <small>{roleLabel(me.user.role)}</small>
+              <small>{rolesLabel(roles, me.user.role)}</small>
             </span>
             <ArrowRightIcon size={16} />
           </div>
-          {me.quota ? (
-            <div className="wallet-block">
-              <div className="wallet-line">
-                <span>Подписка</span>
-                <b>
-                  {me.quota.remaining} / {me.quota.total} г
-                </b>
-              </div>
-              <div className="meter">
-                <span
-                  style={{
-                    width: `${Math.min(100, Math.max(0, (me.quota.used / me.quota.total) * 100))}%`,
-                  }}
-                />
-              </div>
-            </div>
-          ) : null}
           <div className="wallet-line wallet-credits">
             <span>
               <CoinsIcon size={15} /> Кредиты
             </span>
             <b>{me.balance_credits} кр.</b>
+          </div>
+          <div className="wallet-line">
+            <span>В рублях</span>
+            <b>{me.balance_rub} ₽</b>
           </div>
         </Link>
       ) : (
@@ -108,7 +110,7 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
       )}
 
       <div className="sidebar-footer">
-        <span>Прототип · v0.1</span>
+        <span>Прототип · v0.2</span>
         <a href="/api/docs" target="_blank" rel="noreferrer">
           API
         </a>

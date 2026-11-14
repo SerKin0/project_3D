@@ -1,0 +1,30 @@
+/* Небольшая подстройка Shibuya под фирменный стиль сервиса. */
+
+:root {
+  --dsh-brand: #5b5bd6;
+}
+
+/* Чуть плотнее основной текст на широких экранах. */
+article[role="main"] p,
+article[role="main"] li {
+  line-height: 1.65;
+}
+
+/* Таблицы ролей и API не должны разъезжаться на узких экранах. */
+article[role="main"] table {
+  width: 100%;
+  display: block;
+  overflow-x: auto;
+}
+
+/* Блок «прототип» в начале страниц. */
+.admonition.prototype {
+  border-color: #e79a1c;
+}
+
+/* Скриншоты в документации. */
+article[role="main"] img.screenshot {
+  border: 1px solid rgba(91, 91, 214, 0.2);
+  border-radius: 10px;
+  box-shadow: 0 12px 30px -24px rgba(23, 26, 35, 0.5);
+}

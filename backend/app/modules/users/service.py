@@ -1,6 +1,5 @@
-"""Пользователи: создание, баланс, квота, роли."""
+"""Пользователи: создание, роли, баланс кредитов и профиль."""
 
-from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func, select
@@ -10,13 +9,18 @@ from app.config import settings
 from app.modules.orders.orm import Order
 from app.modules.users.orm import (
     ROLE_ADMIN,
+    ROLE_MODELER,
+    ROLES,
     ROLE_STAFF,
     ROLE_STUDENT,
-    ROLES,
     CreditTransaction,
-    QuotaAdjustment,
     User,
+    normalize_roles,
+    primary_role,
 )
+
+STAFF_BONUS_REASON = "Стартовый баланс сотрудника"
+WELCOME_REASON = "Приветственный бонус"
 
 
 class UserError(Exception):
@@ -24,13 +28,6 @@ class UserError(Exception):
         super().__init__(message)
         self.message = message
         self.status_code = status_code
-
-
-def month_bounds(now: datetime | None = None) -> tuple[datetime, datetime]:
-    now = now or datetime.now(timezone.utc)
-    start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    end = start.replace(year=start.year + 1, month=1) if start.month == 12 else start.replace(month=start.month + 1)
-    return start, end
 
 
 async def _count_users(db: AsyncSession) -> int:
@@ -46,7 +43,41 @@ async def add_credits(
     order_id: int | None = None,
     created_by: int | None = None,
 ) -> None:
-    db.add(CreditTransaction(user_id=user_id, delta=delta, reason=reason[:250], order_id=order_id, created_by=created_by))
+    db.add(
+        CreditTransaction(
+            user_id=user_id,
+            delta=delta,
+            reason=reason[:250],
+            order_id=order_id,
+            created_by=created_by,
+        )
+    )
+
+
+async def ensure_staff_bonus(db: AsyncSession, user: User) -> bool:
+    """Один раз начислить сотруднику стартовый баланс вместо граммовой квоты."""
+    if not user.is_staff or settings.staff_welcome_credits <= 0:
+        return False
+    exists = (
+        await db.execute(
+            select(func.count())
+            .select_from(CreditTransaction)
+            .where(
+                CreditTransaction.user_id == user.id,
+                CreditTransaction.reason == STAFF_BONUS_REASON,
+            )
+        )
+    ).scalar_one()
+    if exists:
+        return False
+    await add_credits(
+        db,
+        user.id,
+        settings.staff_welcome_credits,
+        STAFF_BONUS_REASON,
+        created_by=user.id,
+    )
+    return True
 
 
 async def get_or_create_user(
@@ -57,6 +88,7 @@ async def get_or_create_user(
     avatar_url: str | None = None,
     google_sub: str | None = None,
     telegram_id: int | None = None,
+    telegram_username: str | None = None,
 ) -> User:
     normalized_email = email.lower().strip() if email else None
     user: User | None = None
@@ -71,37 +103,43 @@ async def get_or_create_user(
     created = False
     if user is None:
         is_first = await _count_users(db) == 0
-        role = ROLE_ADMIN if is_first else ROLE_STUDENT
-        if normalized_email and normalized_email in settings.admin_email_list:
-            role = ROLE_ADMIN
+        is_admin = (is_first and not settings.demo_mode) or bool(
+            normalized_email and normalized_email in settings.admin_email_list
+        )
+        roles = normalize_roles([ROLE_ADMIN]) if is_admin else normalize_roles([ROLE_STUDENT])
         user = User(
             email=normalized_email,
             full_name=full_name.strip()[:255],
             avatar_url=avatar_url,
             google_sub=google_sub,
             telegram_id=telegram_id,
-            role=role,
+            telegram_username=telegram_username,
+            role=primary_role(roles),
+            roles=roles,
         )
         db.add(user)
         await db.flush()
         created = True
         if settings.welcome_credits > 0:
-            await add_credits(
-                db,
-                user.id,
-                settings.welcome_credits,
-                "Приветственный бонус",
-                created_by=user.id,
-            )
+            await add_credits(db, user.id, settings.welcome_credits, WELCOME_REASON, created_by=user.id)
+        if is_admin:
+            await ensure_staff_bonus(db, user)
 
     if google_sub:
         user.google_sub = google_sub
     if telegram_id is not None:
         user.telegram_id = telegram_id
+    if telegram_username:
+        user.telegram_username = telegram_username[:64]
+        if not user.contact_telegram:
+            user.contact_telegram = telegram_username[:64]
     if normalized_email and not user.email:
         user.email = normalized_email
-    if normalized_email and normalized_email in settings.admin_email_list and user.role != ROLE_ADMIN:
-        user.role = ROLE_ADMIN
+    if normalized_email in settings.admin_email_list and not user.is_admin:
+        roles = normalize_roles([*(user.roles or []), ROLE_ADMIN])
+        user.roles = roles
+        user.role = primary_role(roles)
+        await ensure_staff_bonus(db, user)
     if full_name and not user.full_name:
         user.full_name = full_name.strip()[:255]
     if avatar_url and not user.avatar_url:
@@ -119,59 +157,13 @@ async def get_user(db: AsyncSession, user_id: int) -> User | None:
 
 async def balance_credits(db: AsyncSession, user_id: int) -> int:
     total = (
-        await db.execute(select(func.coalesce(func.sum(CreditTransaction.delta), 0)).where(CreditTransaction.user_id == user_id))
+        await db.execute(
+            select(func.coalesce(func.sum(CreditTransaction.delta), 0)).where(
+                CreditTransaction.user_id == user_id
+            )
+        )
     ).scalar_one()
     return int(total)
-
-
-async def quota_info(db: AsyncSession, user: User) -> dict[str, Any] | None:
-    if not user.is_staff:
-        return None
-    start, end = month_bounds()
-    used = (
-        await db.execute(
-            select(func.coalesce(func.sum(Order.weight_g), 0.0)).where(
-                Order.user_id == user.id,
-                Order.billing == "quota",
-                Order.status.in_(Order.ACTIVE_STATUSES),
-                Order.created_at >= start,
-                Order.created_at < end,
-            )
-        )
-    ).scalar_one()
-    adjustment = (
-        await db.execute(
-            select(func.coalesce(func.sum(QuotaAdjustment.delta_g), 0)).where(
-                QuotaAdjustment.user_id == user.id,
-                QuotaAdjustment.created_at >= start,
-                QuotaAdjustment.created_at < end,
-            )
-        )
-    ).scalar_one()
-    total = max(0, settings.staff_monthly_quota_g + int(adjustment))
-    used_value = round(float(used), 1)
-    return {
-        "total": total,
-        "used": used_value,
-        "remaining": round(max(0.0, total - used_value), 1),
-        "resets_at": end,
-    }
-
-
-async def quota_used_g(db: AsyncSession, user_id: int) -> float:
-    start, end = month_bounds()
-    value = (
-        await db.execute(
-            select(func.coalesce(func.sum(Order.weight_g), 0.0)).where(
-                Order.user_id == user_id,
-                Order.billing == "quota",
-                Order.status.in_(Order.ACTIVE_STATUSES),
-                Order.created_at >= start,
-                Order.created_at < end,
-            )
-        )
-    ).scalar_one()
-    return float(value)
 
 
 async def transactions(db: AsyncSession, user_id: int, limit: int = 50) -> list[CreditTransaction]:
@@ -184,11 +176,46 @@ async def transactions(db: AsyncSession, user_id: int, limit: int = 50) -> list[
     return list((await db.execute(stmt)).scalars().all())
 
 
-async def update_profile(db: AsyncSession, user: User, full_name: str) -> User:
+def _clean_telegram(value: str) -> str:
+    return value.strip().lstrip("@").strip()[:64]
+
+
+async def update_profile(
+    db: AsyncSession,
+    user: User,
+    *,
+    full_name: str,
+    contact_email: str | None = None,
+    contact_telegram: str | None = None,
+    modeler_bio: str | None = None,
+    modeler_specialties: list[str] | None = None,
+    portfolio_url: str | None = None,
+) -> User:
     name = full_name.strip()
     if len(name) > 120:
         raise UserError("Имя слишком длинное")
+
+    email = (contact_email or "").strip()
+    if email and ("@" not in email or len(email) > 320):
+        raise UserError("Укажите корректный email для связи")
+
+    url = (portfolio_url or "").strip()
+    if url and not (url.startswith("http://") or url.startswith("https://")):
+        raise UserError("Ссылка на портфолио должна начинаться с http:// или https://")
+
+    specialties = [
+        item.strip()[:40]
+        for item in (modeler_specialties or [])
+        if item and item.strip()
+    ][:8]
+    bio = (modeler_bio or "").strip()[:1200]
+
     user.full_name = name[:255]
+    user.contact_email = email or None
+    user.contact_telegram = _clean_telegram(contact_telegram or "") or None
+    user.modeler_bio = bio
+    user.modeler_specialties = specialties
+    user.portfolio_url = url[:512] or None
     await db.commit()
     await db.refresh(user)
     return user
@@ -201,36 +228,34 @@ async def grant_credits(
         raise UserError("Сумма должна быть не равна нулю")
     if abs(delta) > 100_000:
         raise UserError("Слишком большая сумма")
-    await add_credits(db, target.id, delta, reason or "Корректировка администратором", created_by=actor.id)
+    await add_credits(
+        db, target.id, delta, reason or "Корректировка администратором", created_by=actor.id
+    )
     await db.commit()
     return await balance_credits(db, target.id)
 
 
-async def adjust_quota(db: AsyncSession, actor: User, target: User, delta_g: int, reason: str) -> None:
-    if delta_g == 0:
-        raise UserError("Корректировка должна быть не равна нулю")
-    if abs(delta_g) > 100_000:
-        raise UserError("Слишком большая корректировка")
-    db.add(
-        QuotaAdjustment(
-            user_id=target.id,
-            delta_g=delta_g,
-            reason=(reason or "Корректировка администратором")[:250],
-            created_by=actor.id,
-        )
-    )
-    await db.commit()
-
-
-async def set_role(db: AsyncSession, actor: User, target: User, role: str) -> User:
-    if role not in ROLES:
-        raise UserError("Неизвестная роль")
-    if target.id == actor.id and role != ROLE_ADMIN:
+async def set_roles(db: AsyncSession, actor: User, target: User, roles: list[str]) -> User:
+    unknown = [role for role in roles if role not in ROLES]
+    if unknown:
+        raise UserError(f"Неизвестные роли: {', '.join(unknown)}")
+    cleaned = normalize_roles(roles)
+    if target.id == actor.id and ROLE_ADMIN not in cleaned:
         raise UserError("Нельзя снять роль администратора с самого себя")
-    target.role = role
+    target.roles = cleaned
+    target.role = primary_role(cleaned)
+    await ensure_staff_bonus(db, target)
     await db.commit()
     await db.refresh(target)
     return target
+
+
+async def set_role(db: AsyncSession, actor: User, target: User, role: str) -> User:
+    """Совместимый хелпер: назначить одну роль, сохранив остальные."""
+    if role not in ROLES:
+        raise UserError("Неизвестная роль")
+    current = [code for code in (target.roles or []) if code != role]
+    return await set_roles(db, actor, target, [*current, role])
 
 
 async def set_active(db: AsyncSession, actor: User, target: User, is_active: bool) -> User:
@@ -246,7 +271,10 @@ async def list_users_admin(db: AsyncSession, query: str = "") -> list[dict[str, 
     stmt = select(User).order_by(User.id)
     if query.strip():
         pattern = f"%{query.strip().lower()}%"
-        stmt = stmt.where(func.lower(User.full_name).like(pattern) | func.lower(func.coalesce(User.email, "")).like(pattern))
+        stmt = stmt.where(
+            func.lower(User.full_name).like(pattern)
+            | func.lower(func.coalesce(User.email, "")).like(pattern)
+        )
     users = list((await db.execute(stmt)).scalars().all())
 
     balances = dict(
@@ -262,17 +290,14 @@ async def list_users_admin(db: AsyncSession, query: str = "") -> list[dict[str, 
         (await db.execute(select(Order.user_id, func.count(Order.id)).group_by(Order.user_id))).all()
     )
 
-    result = []
-    for user in users:
-        result.append(
-            {
-                "user": user,
-                "balance_credits": int(balances.get(user.id, 0)),
-                "orders_count": int(order_counts.get(user.id, 0)),
-                "quota": await quota_info(db, user),
-            }
-        )
-    return result
+    return [
+        {
+            "user": user,
+            "balance_credits": int(balances.get(user.id, 0)),
+            "orders_count": int(order_counts.get(user.id, 0)),
+        }
+        for user in users
+    ]
 
 
 async def user_stats(db: AsyncSession, user_id: int) -> dict[str, int]:
@@ -280,35 +305,61 @@ async def user_stats(db: AsyncSession, user_id: int) -> dict[str, int]:
     active = (
         await db.execute(
             select(func.count(Order.id)).where(
-                Order.user_id == user_id, Order.status.in_((Order.STATUS_NEW, Order.STATUS_ACCEPTED, Order.STATUS_PRINTING))
+                Order.user_id == user_id,
+                Order.status.in_((Order.STATUS_NEW, Order.STATUS_ACCEPTED, Order.STATUS_PRINTING)),
             )
         )
     ).scalar_one()
     return {"orders_total": int(total), "orders_active": int(active)}
 
 
-async def get_balance_row(db: AsyncSession, user_id: int) -> int:
-    return await balance_credits(db, user_id)
+def modeler_payload(user: User) -> dict[str, Any]:
+    specialties = user.modeler_specialties if isinstance(user.modeler_specialties, list) else []
+    return {
+        "id": user.id,
+        "full_name": user.display_name,
+        "avatar_url": user.avatar_url,
+        "telegram": user.contact_telegram or user.telegram_username,
+        "email": user.contact_email or user.email,
+        "bio": user.modeler_bio or "",
+        "specialties": [str(item) for item in specialties][:8],
+        "portfolio_url": user.portfolio_url,
+    }
+
+
+async def list_modelers(db: AsyncSession) -> list[dict[str, Any]]:
+    users = list(
+        (
+            await db.execute(
+                select(User).where(User.is_active.is_(True)).order_by(User.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return [modeler_payload(user) for user in users if user.is_modeler]
 
 
 __all__ = [
+    "STAFF_BONUS_REASON",
     "UserError",
     "ROLES",
     "ROLE_ADMIN",
+    "ROLE_MODELER",
     "ROLE_STAFF",
     "ROLE_STUDENT",
     "add_credits",
-    "adjust_quota",
     "balance_credits",
+    "ensure_staff_bonus",
     "get_or_create_user",
     "get_user",
     "grant_credits",
+    "list_modelers",
     "list_users_admin",
-    "month_bounds",
-    "quota_info",
-    "quota_used_g",
+    "modeler_payload",
     "set_active",
     "set_role",
+    "set_roles",
     "transactions",
     "update_profile",
     "user_stats",

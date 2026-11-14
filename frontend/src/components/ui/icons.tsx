@@ -169,6 +169,14 @@ export function ArrowRightIcon(props: IconProps) {
   )
 }
 
+export function ArrowLeftIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M19 12H5M11 6l-6 6 6 6" />
+    </Icon>
+  )
+}
+
 export function MenuIcon(props: IconProps) {
   return (
     <Icon {...props}>
@@ -273,6 +281,26 @@ export function ChevronRightIcon(props: IconProps) {
   return (
     <Icon {...props}>
       <path d="m9 6 6 6-6 6" />
+    </Icon>
+  )
+}
+
+export function FlexIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M3 11c3-5 6-5 9 0s6 5 9 0" />
+      <path d="M3 16c3-5 6-5 9 0s6 5 9 0" />
+    </Icon>
+  )
+}
+
+export function SlidersIcon(props: IconProps) {
+  return (
+    <Icon {...props}>
+      <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h8M16 18h4" />
+      <circle cx="15" cy="6" r="2" />
+      <circle cx="9" cy="12" r="2" />
+      <circle cx="14" cy="18" r="2" />
     </Icon>
   )
 }

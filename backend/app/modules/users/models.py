@@ -1,11 +1,11 @@
-"""Pydantic-схемы пользователей."""
+"""Pydantic-схемы пользователей, ролей и моделистов."""
 
 from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-RoleName = Literal["student", "staff", "admin"]
+RoleName = Literal["student", "staff", "modeler", "printer", "admin"]
 
 
 class UserOut(BaseModel):
@@ -16,6 +16,13 @@ class UserOut(BaseModel):
     full_name: str
     avatar_url: str | None = None
     role: str
+    roles: list[str] = Field(default_factory=list)
+    telegram_username: str | None = None
+    contact_email: str | None = None
+    contact_telegram: str | None = None
+    modeler_bio: str = ""
+    modeler_specialties: list[str] = Field(default_factory=list)
+    portfolio_url: str | None = None
     is_active: bool
     created_at: datetime
 
@@ -28,13 +35,7 @@ class UserShort(BaseModel):
     email: str | None = None
     avatar_url: str | None = None
     role: str
-
-
-class QuotaOut(BaseModel):
-    total: int
-    used: float
-    remaining: float
-    resets_at: datetime
+    roles: list[str] = Field(default_factory=list)
 
 
 class UserStatsOut(BaseModel):
@@ -45,7 +46,8 @@ class UserStatsOut(BaseModel):
 class MeOut(BaseModel):
     user: UserOut
     balance_credits: int
-    quota: QuotaOut | None = None
+    balance_rub: float
+    credit_rub_rate: float
     stats: UserStatsOut
 
 
@@ -61,6 +63,11 @@ class TransactionOut(BaseModel):
 
 class ProfileUpdateIn(BaseModel):
     full_name: str = Field("", max_length=120)
+    contact_email: str | None = Field(None, max_length=320)
+    contact_telegram: str | None = Field(None, max_length=64)
+    modeler_bio: str | None = Field(None, max_length=1200)
+    modeler_specialties: list[str] | None = Field(None, max_length=8)
+    portfolio_url: str | None = Field(None, max_length=512)
 
 
 class GrantCreditsIn(BaseModel):
@@ -68,13 +75,8 @@ class GrantCreditsIn(BaseModel):
     reason: str = Field("", max_length=250)
 
 
-class QuotaAdjustIn(BaseModel):
-    delta_g: int = Field(..., ge=-100000, le=100000)
-    reason: str = Field("", max_length=250)
-
-
 class RoleUpdateIn(BaseModel):
-    role: RoleName
+    roles: list[RoleName] = Field(default_factory=list)
 
 
 class ActiveUpdateIn(BaseModel):
@@ -85,8 +87,18 @@ class AdminUserOut(BaseModel):
     user: UserOut
     balance_credits: int
     orders_count: int
-    quota: QuotaOut | None = None
 
 
 class AdminUsersOut(BaseModel):
     items: list[AdminUserOut]
+
+
+class ModelerOut(BaseModel):
+    id: int
+    full_name: str
+    avatar_url: str | None = None
+    telegram: str | None = None
+    email: str | None = None
+    bio: str = ""
+    specialties: list[str] = Field(default_factory=list)
+    portfolio_url: str | None = None

@@ -1,6 +1,8 @@
-export type Role = 'student' | 'staff' | 'admin'
+export type Role = 'student' | 'staff' | 'modeler' | 'printer' | 'admin'
 export type OrderStatus = 'new' | 'accepted' | 'printing' | 'done' | 'rejected' | 'cancelled'
-export type Billing = 'quota' | 'credits' | 'manual'
+export type Billing = 'credits' | 'spool' | 'manual'
+export type SpoolMode = 'credits' | 'print'
+export type SpoolStatus = 'offered' | 'accepted' | 'declined' | 'cancelled'
 
 export interface User {
   id: number
@@ -8,6 +10,13 @@ export interface User {
   full_name: string
   avatar_url: string | null
   role: Role
+  roles: Role[]
+  telegram_username: string | null
+  contact_email: string | null
+  contact_telegram: string | null
+  modeler_bio: string
+  modeler_specialties: string[]
+  portfolio_url: string | null
   is_active: boolean
   created_at: string
 }
@@ -18,13 +27,7 @@ export interface UserShort {
   email: string | null
   avatar_url: string | null
   role: Role
-}
-
-export interface Quota {
-  total: number
-  used: number
-  remaining: number
-  resets_at: string
+  roles: Role[]
 }
 
 export interface UserStats {
@@ -35,7 +38,8 @@ export interface UserStats {
 export interface Me {
   user: User
   balance_credits: number
-  quota: Quota | null
+  balance_rub: number
+  credit_rub_rate: number
   stats: UserStats
 }
 
@@ -44,6 +48,7 @@ export interface ModelFile {
   orig_filename: string
   ext: string
   size_bytes: number
+  quantity: number
   volume_mm3: number | null
   surface_mm2: number | null
   bbox: number[] | null
@@ -57,10 +62,18 @@ export interface Material {
   code: string
   label: string
   density: number
-  price_per_g: number
-  quota: boolean
+  price_per_kg_rub: number
   throughput_g_h: number
   description: string
+  vendor: string
+  stock_g: number
+  in_stock: boolean
+  stock_status: 'in_stock' | 'low' | 'out'
+  nozzle_temp_c: number | null
+  bed_temp_c: number | null
+  chamber_required: boolean
+  drying: string
+  notes: string
 }
 
 export interface ColorOption {
@@ -81,7 +94,7 @@ export interface Quality {
 export interface PostprocessingOption {
   code: string
   label: string
-  price: number
+  price_rub: number
   description: string
 }
 
@@ -90,26 +103,43 @@ export interface MaterialsCatalog {
   colors: ColorOption[]
   qualities: Quality[]
   postprocessing: PostprocessingOption[]
-  quota_materials: string[]
-  staff_monthly_quota_g: number
-  shell_fraction: number
+  credit_rub_rate: number
+  machine_hour_rub: number
+  min_price_rub: number
 }
 
 export interface BreakdownItem {
   label: string
+  rub: number
   credits: number
+}
+
+export interface PrinterFit {
+  id: number
+  fits: boolean
+  material_ok: boolean
+  reasons: string[]
 }
 
 export interface Quote {
   weight_g: number | null
   price_credits: number
+  price_rub: number
+  material_rub: number
+  machine_rub: number
+  postprocessing_rub: number
+  credit_rub_rate: number
   print_minutes: number | null
   billing: Billing
   amount_due_credits: number
+  amount_due_rub: number
   balance_credits: number
-  quota: Quota | null
+  balance_rub: number
+  own_material: boolean
+  spool_id: number | null
   warnings: string[]
   breakdown: BreakdownItem[]
+  printer_fits: PrinterFit[]
   files_count: number
   can_place: boolean
 }
@@ -121,8 +151,10 @@ export interface OrderDraft {
   quality: string
   infill_pct: number
   quantity: number
+  quantities?: number[]
   postprocessing: string[]
   printer_id: number | null
+  spool_id: number | null
 }
 
 export interface OrderCreatePayload extends OrderDraft {
@@ -147,8 +179,11 @@ export interface OrderSummary {
   charged: boolean
   weight_g: number | null
   price_credits: number
+  price_rub: number
   print_minutes: number | null
   deadline: string | null
+  spool_id: number | null
+  decline_reason: string
   created_at: string
   updated_at: string
   user: UserShort
@@ -176,45 +211,40 @@ export interface Printer {
   notes: string
 }
 
+export interface Spool {
+  id: number
+  user: UserShort
+  material: string
+  weight_g: number
+  remaining_g: number
+  price_per_kg_rub: number
+  value_rub: number
+  value_credits: number
+  mode: SpoolMode
+  status: SpoolStatus
+  credits_issued: number
+  note: string
+  created_at: string
+  accepted_at: string | null
+}
+
 export interface OrderDetail extends OrderSummary {
   comment: string
   admin_note: string
   printer: Printer | null
+  spool: Spool | null
   events: OrderEvent[]
 }
 
-export interface CatalogFile {
-  name: string
-  url: string
-  ext: string
-}
-
-export interface CatalogExtract {
-  site: string
-  url: string
-  title: string
-  description: string
-  image: string
-  files: CatalogFile[]
-  note: string
-}
-
-export interface SuggestedFields {
-  title?: string
-  comment?: string
-  material?: string
-  color?: string
-  quality?: string
-  infill_pct?: number
-  quantity?: number
-  postprocessing?: string[]
-  deadline?: string
-}
-
-export interface SuggestResult {
-  source: 'llm' | 'heuristic' | string
-  fields: SuggestedFields
-  notes: string[]
+export interface Modeler {
+  id: number
+  full_name: string
+  avatar_url: string | null
+  telegram: string | null
+  email: string | null
+  bio: string
+  specialties: string[]
+  portfolio_url: string | null
 }
 
 export interface AuthConfig {
@@ -222,9 +252,9 @@ export interface AuthConfig {
   demo_mode: boolean
   google_enabled: boolean
   telegram_bot_username: string | null
-  assistant_enabled: boolean
   welcome_credits: number
-  staff_monthly_quota_g: number
+  staff_welcome_credits: number
+  credit_rub_rate: number
   public_url: string
 }
 
@@ -244,7 +274,6 @@ export interface AdminUser {
   user: User
   balance_credits: number
   orders_count: number
-  quota: Quota | null
 }
 
 export interface Transaction {
@@ -265,4 +294,17 @@ export interface PrinterInput {
   hours_per_day: number
   is_active: boolean
   notes: string
+}
+
+export interface DeclineReason {
+  code: string
+  label: string
+}
+
+export interface SpoolInput {
+  material: string
+  weight_g: number
+  price_per_kg_rub?: number
+  mode: SpoolMode
+  note: string
 }

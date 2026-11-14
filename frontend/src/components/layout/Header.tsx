@@ -1,6 +1,6 @@
 import { Link, useNavigate } from 'react-router-dom'
 import { useAuth, initials } from '../../context/AuthContext'
-import { roleLabel } from '../../data/labels'
+import { rolesLabel } from '../../data/labels'
 import { useToast } from '../ui/Toast'
 import { LogoutIcon, MenuIcon, PlusIcon } from '../ui/icons'
 
@@ -15,6 +15,8 @@ export function Header({ onMenu }: { onMenu: () => void }) {
     navigate('/login')
   }
 
+  const roles = me?.user.roles ?? []
+
   return (
     <header className="topbar">
       <button type="button" className="icon-btn mobile-menu" onClick={onMenu} aria-label="Меню">
@@ -24,7 +26,7 @@ export function Header({ onMenu }: { onMenu: () => void }) {
       <div className="topbar-title">
         <span className="live-dot" />
         <span>3D-печать ННГУ</span>
-        <span className="topbar-sub">· заявки и очередь</span>
+        <span className="topbar-sub">· заявки и мастерская</span>
       </div>
 
       <div className="topbar-actions">
@@ -42,9 +44,10 @@ export function Header({ onMenu }: { onMenu: () => void }) {
               <span className="avatar avatar-sm">{initials(me.user.full_name)}</span>
               <span className="user-chip-text">
                 <strong>{me.user.full_name.split(' ')[0] || 'Профиль'}</strong>
-                <small>{roleLabel(me.user.role)}</small>
+                <small>{rolesLabel(roles, me.user.role)}</small>
               </span>
             </Link>
+            <span className="topbar-balance">{me.balance_rub} ₽</span>
             <button type="button" className="icon-btn" onClick={handleLogout} title="Выйти">
               <LogoutIcon size={19} />
             </button>

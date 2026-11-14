@@ -1,4 +1,4 @@
-"""Админка: сводка, заявки, пользователи, привилегии, принтеры."""
+"""Админка: сводка, заявки, пользователи и роли."""
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,12 +10,11 @@ from app.modules.admin.models import (
     AdminUserUpdateIn,
     AdminUsersOut,
     CreditsResultOut,
-    QuotaChangeResultOut,
 )
 from app.modules.orders import service as orders_service
 from app.modules.orders.models import AdminOrderUpdateIn, OrderDetailOut, OrderOut
 from app.modules.users import service as users_service
-from app.modules.users.models import AdminUserOut, GrantCreditsIn, QuotaAdjustIn, UserOut
+from app.modules.users.models import AdminUserOut, GrantCreditsIn, UserOut
 from app.modules.users.orm import User
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -72,7 +71,6 @@ async def admin_users(
             user=UserOut.model_validate(row["user"]),
             balance_credits=row["balance_credits"],
             orders_count=row["orders_count"],
-            quota=row["quota"],
         )
         for row in rows
     ]
@@ -90,21 +88,19 @@ async def update_user(
     if target is None:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
     try:
-        if payload.role is not None:
-            target = await users_service.set_role(db, actor, target, payload.role)
+        if payload.roles is not None:
+            target = await users_service.set_roles(db, actor, target, list(payload.roles))
         if payload.is_active is not None:
             target = await users_service.set_active(db, actor, target, payload.is_active)
     except users_service.UserError as error:
         raise HTTPException(status_code=error.status_code, detail=error.message) from error
 
     balance = await users_service.balance_credits(db, target.id)
-    quota = await users_service.quota_info(db, target)
     stats = await users_service.user_stats(db, target.id)
     return AdminUserOut(
         user=UserOut.model_validate(target),
         balance_credits=balance,
         orders_count=stats["orders_total"],
-        quota=quota,
     )
 
 
@@ -123,21 +119,3 @@ async def grant_credits(
     except users_service.UserError as error:
         raise HTTPException(status_code=error.status_code, detail=error.message) from error
     return CreditsResultOut(user_id=target.id, balance_credits=balance)
-
-
-@router.post("/users/{user_id}/quota", response_model=QuotaChangeResultOut)
-async def adjust_quota(
-    user_id: int,
-    payload: QuotaAdjustIn,
-    actor: User = Depends(require_admin),
-    db: AsyncSession = Depends(get_db),
-) -> QuotaChangeResultOut:
-    target = await users_service.get_user(db, user_id)
-    if target is None:
-        raise HTTPException(status_code=404, detail="Пользователь не найден")
-    try:
-        await users_service.adjust_quota(db, actor, target, payload.delta_g, payload.reason)
-    except users_service.UserError as error:
-        raise HTTPException(status_code=error.status_code, detail=error.message) from error
-    quota = await users_service.quota_info(db, target)
-    return QuotaChangeResultOut(user_id=target.id, remaining=quota["remaining"] if quota else None)

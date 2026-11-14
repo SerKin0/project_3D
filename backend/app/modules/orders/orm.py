@@ -43,13 +43,21 @@ class Order(Base):
     postprocessing: Mapped[list] = mapped_column(JSON, default=list)
 
     status: Mapped[str] = mapped_column(String(20), default=STATUS_NEW, index=True)
-    billing: Mapped[str] = mapped_column(String(20), default="manual")  # quota | credits | manual
+    billing: Mapped[str] = mapped_column(String(20), default="manual")  # credits | spool | manual
     charged: Mapped[bool] = mapped_column(Boolean, default=False)
 
     weight_g: Mapped[float | None] = mapped_column(Float, nullable=True)
     price_credits: Mapped[int] = mapped_column(Integer, default=0)
+    price_rub: Mapped[int] = mapped_column(Integer, default=0)
     print_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
+
+    # Печать из катушки заказчика: материал не начисляется.
+    spool_id: Mapped[int | None] = mapped_column(
+        ForeignKey("spools.id", ondelete="SET NULL"), nullable=True
+    )
+    # Код причины, если печатник отказался от заявки.
+    decline_reason: Mapped[str] = mapped_column(String(40), default="")
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -64,6 +72,7 @@ class Order(Base):
         "OrderEvent", back_populates="order", lazy="selectin", order_by="OrderEvent.id"
     )
     printer: Mapped["Printer | None"] = relationship("Printer", lazy="selectin")
+    spool: Mapped["Spool | None"] = relationship("Spool", lazy="selectin")
 
     @property
     def number(self) -> str:
@@ -86,3 +95,4 @@ class OrderEvent(Base):
 
 from app.modules.files.orm import StoredFile  # noqa: E402,F401
 from app.modules.printers.orm import Printer  # noqa: E402,F401
+from app.modules.spools.orm import Spool  # noqa: E402,F401

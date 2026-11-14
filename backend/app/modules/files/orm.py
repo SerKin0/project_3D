@@ -20,6 +20,8 @@ class StoredFile(Base):
     ext: Mapped[str] = mapped_column(String(10))
     size_bytes: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64), default="")
+    # Сколько копий этой модели печатать в заказе (задаётся при оформлении).
+    quantity: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 
     volume_mm3: Mapped[float | None] = mapped_column(Float, nullable=True)
     surface_mm2: Mapped[float | None] = mapped_column(Float, nullable=True)

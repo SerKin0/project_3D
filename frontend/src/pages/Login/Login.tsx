@@ -4,7 +4,16 @@ import { authApi, formatApiError } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import type { AuthConfig, Role } from '../../types'
 import { useToast } from '../../components/ui/Toast'
-import { AlertIcon, ArrowRightIcon, CheckIcon, CubeIcon, ShieldIcon, SparklesIcon, UserIcon } from '../../components/ui/icons'
+import {
+  AlertIcon,
+  ArrowRightIcon,
+  CheckIcon,
+  CubeIcon,
+  PrinterIcon,
+  ShieldIcon,
+  SparklesIcon,
+  UserIcon,
+} from '../../components/ui/icons'
 
 const ERROR_MESSAGES: Record<string, string> = {
   google_not_configured: 'Вход через Google не настроен. Используйте демо-вход или Telegram.',
@@ -16,19 +25,31 @@ const DEMO_ROLES: { role: Role; title: string; text: string; icon: typeof UserIc
   {
     role: 'student',
     title: 'Студент',
-    text: 'Оплата кредитами. Приветственный бонус на балансе.',
+    text: 'Заказ печати: кредиты, своя катушка, история.',
     icon: UserIcon,
   },
   {
     role: 'staff',
     title: 'Сотрудник',
-    text: '200 г PLA/PETG в месяц бесплатно + кредиты.',
+    text: 'Стартовый баланс кредитов вместо граммовой квоты.',
     icon: SparklesIcon,
+  },
+  {
+    role: 'modeler',
+    title: '3D-моделист',
+    text: 'Профиль с контактами на странице моделистов.',
+    icon: CubeIcon,
+  },
+  {
+    role: 'printer',
+    title: 'Печатник',
+    text: 'Очередь, приём, отказ с причиной, архив моделей.',
+    icon: PrinterIcon,
   },
   {
     role: 'admin',
     title: 'Администратор',
-    text: 'Очередь, роли, принтеры, начисление кредитов.',
+    text: 'Роли, склад материалов, кредиты, заявки.',
     icon: ShieldIcon,
   },
 ]
@@ -129,7 +150,10 @@ export function Login() {
         <div className="auth-copy">
           <span className="eyebrow">Внутренний сервис</span>
           <h1>Вход в личный кабинет</h1>
-          <p>Оформите заказ на печать, следите за очередью и балансом. Регистрация не нужна — аккаунт создаётся при первом входе.</p>
+          <p>
+            Оформите заказ на печать, передайте свою катушку или найдите моделиста. Регистрация не
+            нужна — аккаунт создаётся при первом входе.
+          </p>
         </div>
 
         {error ? (
@@ -144,7 +168,7 @@ export function Login() {
             <span>Быстрый демо-вход</span>
             <span className="auth-hint">для проверки прототипа</span>
           </div>
-          <div className="demo-grid">
+          <div className="demo-grid demo-grid-five">
             {DEMO_ROLES.map(({ role, title, text, icon: Icon }) => (
               <button
                 key={role}
@@ -198,8 +222,9 @@ export function Login() {
         ) : null}
 
         <p className="auth-legal">
-          Сервис доступен только участникам университета. При первом входе начисляется{' '}
-          {config?.welcome_credits ?? 100} кредитов на печать.
+          При первом входе начисляется {config?.welcome_credits ?? 100} кредитов. Сотрудникам —
+          стартовый баланс {config?.staff_welcome_credits ?? 1500} кредитов. 1 кредит ={' '}
+          {config?.credit_rub_rate ?? 2} ₽.
         </p>
       </div>
 
@@ -216,13 +241,16 @@ export function Login() {
               <CheckIcon size={17} /> Онлайн-просмотр STL, OBJ и 3MF
             </li>
             <li>
-              <CheckIcon size={17} /> Вес и стоимость до печати
+              <CheckIcon size={17} /> Цена в рублях и кредитах до печати
             </li>
             <li>
-              <CheckIcon size={17} /> Очередь на принтерах кафедры
+              <CheckIcon size={17} /> Очередь и мастерская печатников
             </li>
             <li>
-              <CheckIcon size={17} /> Бесплатные 200 г для сотрудников
+              <CheckIcon size={17} /> Своя катушка вместо оплаты пластика
+            </li>
+            <li>
+              <CheckIcon size={17} /> Моделисты с контактами для связи
             </li>
           </ul>
           <p>Внутренний прототип. Данные видны администраторам сервиса.</p>
