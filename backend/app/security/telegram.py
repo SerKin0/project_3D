@@ -6,7 +6,7 @@ import time
 
 
 def verify_telegram_login(payload: dict, bot_token: str, max_age_seconds: int = 86_400) -> bool:
-    """payload — данные виджета вместе с hash. Проверяем подпись и свежесть auth_date."""
+    """payload: данные виджета вместе с hash. Проверяем подпись и свежесть auth_date."""
     received_hash = str(payload.get("hash") or "")
     if not received_hash:
         return False

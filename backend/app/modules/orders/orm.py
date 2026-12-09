@@ -2,7 +2,7 @@
 
 from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, func
+from sqlalchemy import JSON, Date, DateTime, Float, ForeignKey, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -37,17 +37,17 @@ class Order(Base):
 
     material: Mapped[str] = mapped_column(String(20), default="PLA")
     color: Mapped[str] = mapped_column(String(20), default="black")
+    # Сопоставление цветов 3MF с пластиком мастерской: [{file_id, hex, color}].
+    color_map: Mapped[list] = mapped_column(JSON, default=list)
     quality: Mapped[str] = mapped_column(String(20), default="standard")
     infill_pct: Mapped[int] = mapped_column(Integer, default=15)
     quantity: Mapped[int] = mapped_column(Integer, default=1)
     postprocessing: Mapped[list] = mapped_column(JSON, default=list)
 
     status: Mapped[str] = mapped_column(String(20), default=STATUS_NEW, index=True)
-    billing: Mapped[str] = mapped_column(String(20), default="manual")  # credits | spool | manual
-    charged: Mapped[bool] = mapped_column(Boolean, default=False)
+    billing: Mapped[str] = mapped_column(String(20), default="manual")  # spool | manual
 
     weight_g: Mapped[float | None] = mapped_column(Float, nullable=True)
-    price_credits: Mapped[int] = mapped_column(Integer, default=0)
     price_rub: Mapped[int] = mapped_column(Integer, default=0)
     print_minutes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     deadline: Mapped[date | None] = mapped_column(Date, nullable=True)
@@ -77,6 +77,10 @@ class Order(Base):
     @property
     def number(self) -> str:
         return f"3D-{self.id:04d}"
+
+    @property
+    def multicolor(self) -> bool:
+        return isinstance(self.color_map, list) and len(self.color_map) > 1
 
 
 class OrderEvent(Base):

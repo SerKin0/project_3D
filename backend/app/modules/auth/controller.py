@@ -8,7 +8,7 @@ from app.config import settings
 from app.db.connection import get_db
 from app.deps import CurrentUser
 from app.modules.auth import service
-from app.modules.auth.models import AuthConfigOut, DemoLoginIn, TelegramLoginIn
+from app.modules.auth.models import AuthConfigOut, DemoLoginIn, LoginIn, TelegramLoginIn
 from app.modules.users.controller import me_payload
 from app.modules.users.models import MeOut
 from app.modules.users.orm import User
@@ -26,11 +26,22 @@ async def auth_config() -> AuthConfigOut:
         demo_mode=settings.demo_mode,
         google_enabled=settings.google_configured,
         telegram_bot_username=settings.telegram_bot_username if settings.telegram_configured else None,
-        welcome_credits=settings.welcome_credits,
-        staff_welcome_credits=settings.staff_welcome_credits,
-        credit_rub_rate=settings.credit_rub_rate,
         public_url=settings.public_url,
     )
+
+
+@router.post("/login", response_model=MeOut)
+async def email_login(
+    payload: LoginIn,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> MeOut:
+    try:
+        user = await service.email_login(db, payload.email)
+    except service.AuthError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+    set_session_cookie(response, user.id)
+    return MeOut(**await me_payload(db, user))
 
 
 @router.post("/demo", response_model=MeOut)

@@ -2,11 +2,10 @@
 
 Экономика проекта:
 
-* **кредит** — единственная внутренняя валюта; ``1 кредит = CREDIT_RUB_RATE ₽``;
-* цена считается в рублях (материал + машинное время + постобработка),
-  затем переводится в кредиты;
-* пластик больше не является валютой: катушка — это товар/взнос материала,
-  который конвертируется в кредиты по цене за килограмм.
+* **рубль** — единственная внутренняя валюта;
+* цена складывается из материала, машинного времени и постобработки;
+* пластик — товар, а не валюта: катушку можно передать мастерской, а её
+  стоимость мастерская выплачивает заказчику напрямую.
 
 Параметры материалов повторяют то, что печатник видит в профилях филамента
 OrcaSlicer/PrusaSlicer: производитель, температура сопла и стола, камера,
@@ -451,7 +450,7 @@ MATERIALS: dict[str, dict[str, Any]] = {
         bed_temp_c=None,
         stock_g=500,
         description="Фотополимер: максимальная детализация. Только фотополимерный принтер.",
-        speed_range="—",
+        speed_range="нет данных",
         shrinkage="0.2–0.5%",
         strength_pct=60,
         drying="не применимо",
@@ -464,18 +463,23 @@ COLORS: list[dict[str, str]] = [
     {"code": "white", "label": "Белый", "hex": "#f1f1ec"},
     {"code": "gray", "label": "Серый", "hex": "#8b929e"},
     {"code": "silver", "label": "Серебристый", "hex": "#b8bdc7"},
+    {"code": "bronze", "label": "Бронзовый", "hex": "#847d48"},
     {"code": "red", "label": "Красный", "hex": "#d64545"},
     {"code": "orange", "label": "Оранжевый", "hex": "#e8833a"},
     {"code": "yellow", "label": "Жёлтый", "hex": "#e9c46a"},
     {"code": "gold", "label": "Золотой", "hex": "#c9a227"},
     {"code": "green", "label": "Зелёный", "hex": "#3f9d6e"},
+    {"code": "bright_green", "label": "Яркий зелёный", "hex": "#16c344"},
     {"code": "lime", "label": "Лаймовый", "hex": "#8bc34a"},
     {"code": "dark_green", "label": "Тёмно-зелёный", "hex": "#1f5c45"},
     {"code": "blue", "label": "Синий", "hex": "#3f6fd6"},
     {"code": "light_blue", "label": "Голубой", "hex": "#62b6e8"},
+    {"code": "cyan", "label": "Ярко-голубой", "hex": "#0086d6"},
     {"code": "navy", "label": "Тёмно-синий", "hex": "#263b6b"},
+    {"code": "blue_gray", "label": "Серо-голубой", "hex": "#5b6579"},
     {"code": "purple", "label": "Фиолетовый", "hex": "#7c5cd6"},
     {"code": "pink", "label": "Розовый", "hex": "#e072a8"},
+    {"code": "magenta", "label": "Пурпурный", "hex": "#ec008c"},
     {"code": "brown", "label": "Коричневый", "hex": "#7b5238"},
     {"code": "beige", "label": "Бежевый", "hex": "#d8c3a5"},
     {"code": "transparent", "label": "Прозрачный", "hex": "#cfe8ef"},
@@ -542,29 +546,11 @@ POSTPROCESSING: dict[str, dict[str, Any]] = {
     },
 }
 
-MIN_PRICE_CREDITS = 5
-
-
-def credit_rub_rate() -> float:
-    return max(0.01, float(settings.credit_rub_rate))
-
-
-def rub_to_credits(rub: float) -> int:
-    """Перевести рубли в кредиты (вверх, чтобы не работать в убыток)."""
-    if rub <= 0:
-        return 0
-    return max(1, math.ceil(round(rub, 4) / credit_rub_rate()))
-
-
-def credits_to_rub(credits: float) -> float:
-    return round(float(credits) * credit_rub_rate(), 2)
-
-
-def spool_value(weight_g: float, price_per_kg_rub: float) -> tuple[float, int]:
-    """Стоимость катушки в рублях и кредитах (кг × цена за кг)."""
+def spool_value(weight_g: float, price_per_kg_rub: float) -> float:
+    """Стоимость катушки в рублях (кг × цена за кг)."""
     grams = max(0.0, float(weight_g))
     rub = grams / 1000.0 * max(0.0, float(price_per_kg_rub))
-    return round(rub, 2), rub_to_credits(rub)
+    return round(rub, 2)
 
 
 def material_label(code: str) -> str:
@@ -583,13 +569,12 @@ def quality_label(code: str) -> str:
 
 
 def catalog(materials: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Справочник для формы заказа. ``materials`` — уже обогащённый складом список."""
+    """Справочник для формы заказа. ``materials``: уже обогащённый складом список."""
     return {
         "materials": materials if materials is not None else list(MATERIALS.values()),
         "colors": COLORS,
         "qualities": list(QUALITIES.values()),
         "postprocessing": list(POSTPROCESSING.values()),
-        "credit_rub_rate": credit_rub_rate(),
         "machine_hour_rub": float(settings.machine_hour_rub),
         "min_price_rub": float(settings.min_price_rub),
     }
@@ -638,9 +623,9 @@ def compute_quote(
     weight: float | None = None
 
     if not volumes_mm3:
-        warnings.append("Не прикреплено ни одного файла — вес и стоимость появятся после загрузки.")
+        warnings.append("Не прикреплено ни одного файла: вес и стоимость появятся после загрузки.")
     elif any(volume is None or volume <= 0 for volume in volumes_mm3):
-        warnings.append("Не удалось определить объём части файлов — стоимость рассчитает оператор.")
+        warnings.append("Не удалось определить объём части файлов: стоимость рассчитает оператор.")
     else:
         unit_weights = [
             estimate_weight_g(float(volume), float(material["density"]), infill)
@@ -655,7 +640,6 @@ def compute_quote(
     quality_extra_rub = 0.0
     post_rub = float(sum(int(item["price_rub"]) for item in post_items) * total_units)
     price_rub = 0
-    price_credits = 0
     print_minutes: int | None = None
 
     if weight:
@@ -669,16 +653,15 @@ def compute_quote(
         quality_extra_rub = subtotal * (float(quality["price_mult"]) - 1.0)
         raw_rub = subtotal + quality_extra_rub + post_rub
         price_rub = max(int(math.ceil(settings.min_price_rub)), math.ceil(raw_rub))
-        price_credits = max(MIN_PRICE_CREDITS, rub_to_credits(price_rub))
 
     if infill < 10:
-        warnings.append("Заполнение ниже 10% — деталь может быть хрупкой.")
+        warnings.append("Заполнение ниже 10%: деталь может быть хрупкой.")
     if weight and weight > 1500:
         warnings.append("Крупный заказ: согласуйте очередь с печатником.")
     if material_code == "RESIN":
-        warnings.append("Смола печатается только на фотополимерном принтере — уточните доступность.")
+        warnings.append("Смола печатается только на фотополимерном принтере. Уточните доступность.")
     if material.get("chamber_required"):
-        warnings.append(f"{material_label(material_code)} требует закрытой камеры — не каждый принтер подойдёт.")
+        warnings.append(f"{material_label(material_code)} требует закрытой камеры. Не каждый принтер подойдёт.")
     if own_material:
         warnings.append("Материал заказчика: стоимость пластика не начисляется, списываются работа и постобработка.")
     if "painting" in post_codes:
@@ -690,17 +673,14 @@ def compute_quote(
             {
                 "label": "Материал" if not own_material else "Материал заказчика",
                 "rub": round(material_rub, 1),
-                "credits": rub_to_credits(material_rub),
             },
             {
                 "label": "Печать и оборудование",
                 "rub": round(machine_rub, 1),
-                "credits": rub_to_credits(machine_rub),
             },
             {
                 "label": "Качество печати",
                 "rub": round(quality_extra_rub, 1),
-                "credits": rub_to_credits(quality_extra_rub),
             },
         ]
         if post_rub:
@@ -708,19 +688,16 @@ def compute_quote(
                 {
                     "label": "Постобработка",
                     "rub": post_rub,
-                    "credits": rub_to_credits(post_rub),
                 }
             )
-        breakdown.append({"label": "Итого", "rub": price_rub, "credits": price_credits})
+        breakdown.append({"label": "Итого", "rub": price_rub})
 
     return {
         "weight_g": weight,
-        "price_credits": price_credits,
         "price_rub": price_rub,
         "material_rub": round(material_rub, 1),
         "machine_rub": round(machine_rub, 1),
         "postprocessing_rub": round(post_rub, 1),
-        "credit_rub_rate": credit_rub_rate(),
         "print_minutes": print_minutes,
         "warnings": warnings,
         "breakdown": breakdown,
@@ -738,16 +715,12 @@ def compute_quote(
 __all__ = [
     "COLORS",
     "MATERIALS",
-    "MIN_PRICE_CREDITS",
     "POSTPROCESSING",
     "QUALITIES",
     "catalog",
     "color_label",
     "compute_quote",
-    "credit_rub_rate",
-    "credits_to_rub",
     "material_label",
     "quality_label",
-    "rub_to_credits",
     "spool_value",
 ]

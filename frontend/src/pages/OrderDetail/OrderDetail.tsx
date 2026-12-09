@@ -10,7 +10,6 @@ import {
 } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import {
-  formatCredits,
   formatDate,
   formatDimensions,
   formatDuration,
@@ -23,6 +22,7 @@ import { FALLBACK_CATALOG } from '../../data/materials'
 import { printerFit, printerSizeLabel } from '../../data/printers'
 import type { DeclineReason, OrderDetail as OrderDetailType, OrderStatus, Printer } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
+import { ModelThumb } from '../../components/model-viewer/ModelThumb'
 import { ErrorBanner, Spinner } from '../../components/ui/Feedback'
 import { BillingBadge, StatusBadge, statusLabel } from '../../components/ui/StatusBadge'
 import { useToast } from '../../components/ui/Toast'
@@ -32,6 +32,7 @@ import {
   DownloadIcon,
   FileIcon,
   InfoIcon,
+  PaintIcon,
   PrinterIcon,
   RotateIcon,
   ShieldIcon,
@@ -75,6 +76,25 @@ function qualityLabel(code: string): string {
   return FALLBACK_CATALOG.qualities.find((quality) => quality.code === code)?.label ?? code
 }
 
+function normalizeHex(hex: string): string {
+  return hex.trim().toLowerCase()
+}
+
+function fileColorName(file: OrderDetailType['files'][number], hex: string): string {
+  const color = (file.colors ?? []).find((item) => normalizeHex(item.hex) === normalizeHex(hex))
+  return color?.name || hex.toUpperCase()
+}
+
+function fileColorMap(order: OrderDetailType, file: OrderDetailType['files'][number]): Record<string, string> {
+  const result: Record<string, string> = {}
+  for (const item of order.color_map ?? []) {
+    if (item.file_id !== file.id) continue
+    const option = FALLBACK_CATALOG.colors.find((color) => color.code === item.color)
+    if (option) result[normalizeHex(item.hex)] = option.hex
+  }
+  return result
+}
+
 export function OrderDetail() {
   const { id } = useParams()
   const orderId = Number(id)
@@ -113,7 +133,7 @@ export function OrderDetail() {
   const syncDrafts = useCallback((data: OrderDetailType) => {
     setStatusDraft(data.status)
     setPrinterDraft(data.printer?.id ?? null)
-    setPriceDraft(String(data.price_credits))
+    setPriceDraft(String(data.price_rub))
     setAdminNote(data.admin_note ?? '')
   }, [])
 
@@ -161,6 +181,11 @@ export function OrderDetail() {
     () => order?.files.find((file) => file.id === activeFileId) ?? order?.files[0] ?? null,
     [order, activeFileId],
   )
+
+  const viewerColorMap = useMemo(() => {
+    if (!order || !activeFile) return {}
+    return fileColorMap(order, activeFile)
+  }, [order, activeFile])
 
   const printerChoices = useMemo(() => {
     if (!order) return []
@@ -214,8 +239,8 @@ export function OrderDetail() {
     if (adminNote !== order.admin_note) patch.admin_note = adminNote
     if (printerDraft !== (order.printer?.id ?? null)) patch.printer_id = printerDraft
     const parsedPrice = Number(priceDraft)
-    if (priceDraft !== '' && Number.isFinite(parsedPrice) && parsedPrice !== order.price_credits) {
-      patch.price_credits = parsedPrice
+    if (priceDraft !== '' && Number.isFinite(parsedPrice) && parsedPrice !== order.price_rub) {
+      patch.price_rub = parsedPrice
     }
     if (Object.keys(patch).length === 0) {
       push('Изменений нет', 'info')
@@ -325,16 +350,21 @@ export function OrderDetail() {
             <strong>Заявка {order.number} создана</strong>
             <span>Печатник увидит её в очереди и проверит модель. Статус обновится здесь.</span>
           </div>
-          <button type="button" className="icon-btn" onClick={() => setShowCreated(false)}>
+          <button
+            type="button"
+            className="icon-btn"
+            aria-label="Скрыть сообщение"
+            title="Скрыть сообщение"
+            onClick={() => setShowCreated(false)}
+          >
             <span aria-hidden="true">×</span>
           </button>
         </div>
       ) : null}
 
       <PageHeader
-        eyebrow={order.number}
         title={order.title}
-        subtitle={`Создана ${formatDate(order.created_at, true)} · ${order.files.length} ${plural(
+        subtitle={`Заявка ${order.number} · создана ${formatDate(order.created_at, true)} · ${order.files.length} ${plural(
           order.files.length,
           'файл',
           'файла',
@@ -568,12 +598,18 @@ export function OrderDetail() {
                   <ClockIcon size={15} /> {formatDuration(order.print_minutes)}
                 </li>
                 <li>
-                  <CoinsIcon size={15} /> {formatCredits(order.price_credits)} · {formatRub(order.price_rub)}
+                  <CoinsIcon size={15} /> {formatRub(order.price_rub)}
                 </li>
                 <li>
                   <FileIcon size={15} /> {order.files.length}{' '}
                   {plural(order.files.length, 'файл', 'файла', 'файлов')}
                 </li>
+                {order.multicolor ? (
+                  <li>
+                    <PaintIcon size={15} /> {order.color_map.length}{' '}
+                    {plural(order.color_map.length, 'цвет', 'цвета', 'цветов')}
+                  </li>
+                ) : null}
               </ul>
             </div>
           </div>
@@ -613,7 +649,7 @@ export function OrderDetail() {
                   </div>
                 }
               >
-                <ModelViewer file={activeFile} />
+                <ModelViewer file={activeFile} colorMap={viewerColorMap} />
               </Suspense>
             </section>
           ) : null}
@@ -631,12 +667,15 @@ export function OrderDetail() {
             <div className="download-list">
               {order.files.map((file) => (
                 <div className="download-row" key={file.id}>
-                  <span className="file-ext">{file.ext.replace('.', '').toUpperCase()}</span>
+                  <ModelThumb file={file} />
                   <div className="download-copy">
                     <strong>{file.orig_filename}</strong>
                     <span>
                       {file.quantity} шт. · {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
                       {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
+                      {file.multicolor
+                        ? ` · ${file.colors.length} ${plural(file.colors.length, 'цвет', 'цвета', 'цветов')}`
+                        : ''}
                     </span>
                   </div>
                   <a
@@ -753,6 +792,37 @@ export function OrderDetail() {
               </div>
             </dl>
 
+            {order.color_map.length ? (
+              <div className="order-colors">
+                <span className="hint">Цвета модели</span>
+                <ul className="order-color-list">
+                  {order.color_map.map((item) => {
+                    const file = order.files.find((row) => row.id === item.file_id)
+                    const target = FALLBACK_CATALOG.colors.find((color) => color.code === item.color)
+                    return (
+                      <li key={`${item.file_id}-${item.hex}`}>
+                        <span
+                          className="order-color-dot"
+                          style={{ background: item.hex }}
+                          aria-hidden="true"
+                        />
+                        <span>{file ? fileColorName(file, item.hex) : item.hex}</span>
+                        <span className="order-color-arrow" aria-hidden="true">
+                          →
+                        </span>
+                        <span
+                          className="order-color-dot"
+                          style={{ background: target?.hex ?? '#8b929e' }}
+                          aria-hidden="true"
+                        />
+                        <span>{colorLabel(item.color)}</span>
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ) : null}
+
             {order.spool ? (
               <div className="spool-note">
                 <WeightIcon size={16} />
@@ -781,18 +851,12 @@ export function OrderDetail() {
                 <span>
                   <CoinsIcon size={15} /> Стоимость
                 </span>
-                <b>
-                  {formatRub(order.price_rub)} · {formatCredits(order.price_credits)}
-                </b>
+                <b>{formatRub(order.price_rub)}</b>
               </div>
               <span className="hint">
                 {order.billing === 'spool'
-                  ? 'Пластик заказчика: оплачиваются работа и постобработка'
-                  : order.billing === 'credits'
-                    ? order.charged
-                      ? 'Списано с баланса кредитов'
-                      : 'Спишется при принятии заявки'
-                    : 'Оплата согласуется с печатником'}
+                  ? 'Пластик заказчика: оплачиваются работа и постобработка. Оплата напрямую печатнику.'
+                  : 'Оплата напрямую печатнику после согласования. Платформа деньги не принимает.'}
               </span>
             </div>
 
@@ -879,17 +943,15 @@ export function OrderDetail() {
               </div>
 
               <div className="field">
-                <label htmlFor="admin-price">Стоимость, кредиты</label>
+                <label htmlFor="admin-price">Стоимость, ₽</label>
                 <input
                   id="admin-price"
                   className="input"
                   type="number"
                   min={0}
                   value={priceDraft}
-                  disabled={order.charged}
                   onChange={(event) => setPriceDraft(event.target.value)}
                 />
-                {order.charged ? <span className="hint">Заявка оплачена — стоимость заблокирована.</span> : null}
               </div>
 
               <div className="field">
@@ -957,7 +1019,7 @@ export function OrderDetail() {
                   </button>
                 </div>
               ) : (
-                <span className="hint">Заявка закрыта — статус можно изменить вручную выше.</span>
+                <span className="hint">Заявка закрыта, статус можно изменить вручную выше.</span>
               )}
             </section>
           ) : null}

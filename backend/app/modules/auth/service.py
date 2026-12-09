@@ -43,13 +43,13 @@ DEMO_PERSONAS: dict[str, DemoPersona] = {
         role=ROLE_STUDENT,
         email="student@demo.local",
         full_name="Демо-студент",
-        description="Заказчик: оплата кредитами или своей катушкой",
+        description="Заказчик: печать со складским пластиком или своей катушкой",
     ),
     ROLE_STAFF: DemoPersona(
         role=ROLE_STAFF,
         email="staff@demo.local",
         full_name="Демо-сотрудник",
-        description="Сотрудник кафедры: стартовый баланс кредитов",
+        description="Сотрудник кафедры: заявки и связь с печатниками",
         contact_telegram="demo_staff",
     ),
     ROLE_MODELER: DemoPersona(
@@ -72,7 +72,7 @@ DEMO_PERSONAS: dict[str, DemoPersona] = {
         role=ROLE_ADMIN,
         email="admin@demo.local",
         full_name="Демо-администратор",
-        description="Администратор: заявки, роли, склад, кредиты",
+        description="Администратор: заявки, роли, склад, принтеры",
     ),
 }
 
@@ -98,7 +98,6 @@ async def demo_login(db: AsyncSession, role: str) -> User:
         user.modeler_specialties = list(persona.modeler_specialties)
     if persona.modeler_bio:
         user.modeler_bio = persona.modeler_bio
-    await users_service.ensure_staff_bonus(db, user)
     await db.commit()
     await db.refresh(user)
 
@@ -108,6 +107,18 @@ async def demo_login(db: AsyncSession, role: str) -> User:
         from app.modules.materials import service as materials_service
 
         await materials_service.seed_demo_library(db, user.id)
+    return user
+
+
+async def email_login(db: AsyncSession, email: str) -> User:
+    """Вход по почте. Пароль не сверяется: важно, что он введён и почта корректна."""
+    user = await users_service.get_or_create_user(
+        db,
+        email=email,
+        full_name=email.split("@", 1)[0],
+    )
+    if not user.is_active:
+        raise AuthError("Аккаунт заблокирован. Напишите администратору", 403)
     return user
 
 

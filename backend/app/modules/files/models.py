@@ -2,7 +2,16 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+
+class FileColorOut(BaseModel):
+    hex: str
+    name: str = ""
+    share: float = 0
+    triangles: int = 0
+    area_mm2: float = 0
+    volume_mm3: float | None = None
 
 
 class FileOut(BaseModel):
@@ -19,7 +28,15 @@ class FileOut(BaseModel):
     triangles: int | None = None
     watertight: bool | None = None
     parse_error: str | None = None
+    has_preview: bool = False
+    colors: list[FileColorOut] = Field(default_factory=list)
+    multicolor: bool = False
     created_at: datetime
+
+    @field_validator("colors", mode="before")
+    @classmethod
+    def _no_colors_as_empty(cls, value):
+        return value if isinstance(value, list) else []
 
 
 class FileListOut(BaseModel):

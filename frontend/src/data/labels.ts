@@ -9,13 +9,12 @@ export const ROLE_LABELS: Record<Role, string> = {
 }
 
 export const BILLING_LABELS: Record<string, string> = {
-  credits: 'Кредиты',
   spool: 'Своя катушка',
-  manual: 'По согласованию',
+  manual: 'Оплата печатнику',
 }
 
 export const SPOOL_MODE_LABELS: Record<string, string> = {
-  credits: 'Обменять на кредиты',
+  exchange: 'Сдать мастерской',
   print: 'Оставить для своих заказов',
 }
 
@@ -35,9 +34,9 @@ const rubFormatter = new Intl.NumberFormat('ru-RU', {
 const numberFormatter = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 1 })
 
 export function formatDate(value: string | null | undefined, withTime = false): string {
-  if (!value) return '—'
+  if (!value) return 'н/д'
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return '—'
+  if (Number.isNaN(date.getTime())) return 'н/д'
   return date.toLocaleString('ru-RU', {
     day: 'numeric',
     month: 'short',
@@ -47,13 +46,13 @@ export function formatDate(value: string | null | undefined, withTime = false): 
 }
 
 export function formatWeight(grams: number | null | undefined): string {
-  if (grams === null || grams === undefined) return '—'
+  if (grams === null || grams === undefined) return 'н/д'
   if (grams < 10) return `${grams.toFixed(1)} г`
   return `${Math.round(grams)} г`
 }
 
 export function formatDuration(minutes: number | null | undefined): string {
-  if (!minutes) return '—'
+  if (!minutes) return 'н/д'
   const hours = Math.floor(minutes / 60)
   const rest = minutes % 60
   if (hours === 0) return `${rest} мин`
@@ -66,26 +65,18 @@ export function formatFileSize(bytes: number): string {
 }
 
 export function formatDimensions(bbox: number[] | null | undefined): string {
-  if (!bbox || bbox.length !== 3) return '—'
+  if (!bbox || bbox.length !== 3) return 'н/д'
   return `${bbox.map((value) => Math.round(value * 10) / 10).join(' × ')} мм`
 }
 
-export function formatCredits(value: number): string {
-  return `${value} кр.`
-}
-
 export function formatRub(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '—'
+  if (value === null || value === undefined) return 'н/д'
   return rubFormatter.format(value)
 }
 
 export function formatNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined) return '—'
+  if (value === null || value === undefined) return 'н/д'
   return numberFormatter.format(value)
-}
-
-export function formatPrice(credits: number, rub: number): string {
-  return `${formatRub(rub)} · ${credits} кр.`
 }
 
 export function roleLabel(role: string): string {

@@ -1,4 +1,4 @@
-"""Бизнес-логика катушек: приём, обмен на кредиты, списание под заказ."""
+"""Бизнес-логика катушек: приём, оценка стоимости, списание под заказ."""
 
 from datetime import datetime, timezone
 
@@ -8,7 +8,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.modules.materials import service as materials_service
 from app.modules.spools.models import SpoolCreateIn
 from app.modules.spools.orm import Spool
-from app.modules.users import service as users_service
 from app.modules.users.orm import User
 from app.services import pricing
 
@@ -21,7 +20,7 @@ class SpoolError(Exception):
 
 
 def spool_payload(spool: Spool) -> dict:
-    rub, credits = pricing.spool_value(spool.weight_g, spool.price_per_kg_rub)
+    rub = pricing.spool_value(spool.weight_g, spool.price_per_kg_rub)
     return {
         "id": spool.id,
         "user": spool.user,
@@ -30,10 +29,9 @@ def spool_payload(spool: Spool) -> dict:
         "remaining_g": round(float(spool.remaining_g or 0), 1),
         "price_per_kg_rub": float(spool.price_per_kg_rub),
         "value_rub": rub,
-        "value_credits": credits,
         "mode": spool.mode,
         "status": spool.status,
-        "credits_issued": int(spool.credits_issued or 0),
+        "payout_rub": int(spool.payout_rub or 0),
         "note": spool.note,
         "created_at": spool.created_at,
         "accepted_at": spool.accepted_at,
@@ -53,7 +51,7 @@ async def create_spool(db: AsyncSession, user: User, payload: SpoolCreateIn) -> 
         price_per_kg_rub=price,
         mode=payload.mode,
         status=Spool.STATUS_OFFERED,
-        credits_issued=0,
+        payout_rub=0,
         note=payload.note.strip()[:500],
         created_by=user.id,
     )
@@ -113,24 +111,20 @@ async def accept(db: AsyncSession, actor: User, spool: Spool) -> Spool:
     if spool.status != Spool.STATUS_OFFERED:
         raise SpoolError("Катушка уже обработана", 409)
 
-    if spool.mode == Spool.MODE_CREDITS:
-        rub, credits = pricing.spool_value(spool.weight_g, spool.price_per_kg_rub)
-        if credits <= 0:
+    if spool.mode == Spool.MODE_EXCHANGE:
+        rub = pricing.spool_value(spool.weight_g, spool.price_per_kg_rub)
+        amount = int(round(rub))
+        if amount <= 0:
             raise SpoolError("Не удалось оценить катушку", 422)
-        spool.credits_issued = credits
+        # Стоимость фиксируется в катушке: мастерская рассчитывается с
+        # заказчиком напрямую, платформа денег не проводит.
+        spool.payout_rub = amount
         spool.remaining_g = 0.0
-        await users_service.add_credits(
-            db,
-            spool.user_id,
-            credits,
-            f"Катушка {spool.material}: {spool.weight_g} г по {int(spool.price_per_kg_rub)} ₽/кг (≈{int(rub)} ₽)",
-            created_by=actor.id,
-        )
         # Пластик переходит в фонд мастерской.
         await materials_service.bump_stock(db, spool.material, spool.weight_g)
     else:
         spool.remaining_g = float(spool.weight_g)
-        spool.credits_issued = 0
+        spool.payout_rub = 0
 
     spool.status = Spool.STATUS_ACCEPTED
     spool.accepted_at = datetime.now(timezone.utc)
@@ -156,7 +150,7 @@ async def get_for_order(db: AsyncSession, user: User, spool_id: int, material: s
     if spool is None or spool.user_id != user.id:
         raise SpoolError("Катушка не найдена", 404)
     if spool.mode != Spool.MODE_PRINT:
-        raise SpoolError("Эта катушка обменяна на кредиты и не может быть использована для печати", 409)
+        raise SpoolError("Эта катушка сдана мастерской и не может быть использована для печати", 409)
     if spool.status != Spool.STATUS_ACCEPTED:
         raise SpoolError("Катушка ещё не принята мастерской", 409)
     if spool.material != material:

@@ -62,15 +62,6 @@ Swagger http://localhost:8000/api/docs.
    * - ``DEMO_MODE``
      - true
      - демо-вход; на публичном стенде выключить.
-   * - ``WELCOME_CREDITS``
-     - 100
-     - приветственный бонус.
-   * - ``STAFF_WELCOME_CREDITS``
-     - 1500
-     - стартовый баланс сотрудника.
-   * - ``CREDIT_RUB_RATE``
-     - 2.0
-     - рублей за 1 кредит.
    * - ``MACHINE_HOUR_RUB``
      - 15.0
      - стоимость часа оборудования.
@@ -89,6 +80,9 @@ Swagger http://localhost:8000/api/docs.
 
 Локальный запуск
 ----------------
+
+Короткая шпаргалка по запуску без Docker и подключению pgAdmin:
+``docs/local-setup.md`` в корне документации.
 
 Backend:
 

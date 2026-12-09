@@ -82,8 +82,8 @@ export function Workshop() {
     try {
       await workshopApi.acceptSpool(spool.id)
       push(
-        spool.mode === 'credits'
-          ? `Катушка принята: начислено ${spool.value_credits} кр.`
+        spool.mode === 'exchange'
+          ? `Катушка принята: ${formatRub(spool.value_rub)} к выплате напрямую`
           : 'Катушка принята для печати',
         'success',
       )
@@ -117,7 +117,6 @@ export function Workshop() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Мастерская"
         title="Очередь печатника"
         subtitle="Принимайте заказы, ведите этапы и отказывайтесь с понятной причиной. Модели можно скачать архивом."
         actions={
@@ -235,8 +234,8 @@ export function Workshop() {
             <div>
               <h2>Предложенные катушки</h2>
               <p>
-                При приёме катушки в режиме «кредиты» начисляем стоимость пластика; в режиме «для
-                заказов» граммы остаются на катушке заказчика.
+                Приём катушки в режиме «сдать мастерской» фиксирует её стоимость к выплате; в режиме
+                «для заказов» граммы остаются за заказчиком. Расчёт идёт напрямую с мастерской.
               </p>
             </div>
           </div>
@@ -258,8 +257,8 @@ export function Workshop() {
                         {spool.weight_g} г · {spool.user.full_name}
                       </strong>
                       <span>
-                        {spool.mode === 'credits'
-                          ? `обмен на ${spool.value_credits} кр. (${formatRub(spool.value_rub)})`
+                        {spool.mode === 'exchange'
+                          ? `сдать мастерской за ${formatRub(spool.value_rub)}`
                           : `для своих заказов · ${formatRub(spool.value_rub)}`}
                       </span>
                     </div>

@@ -83,7 +83,6 @@ class MaterialsCatalogOut(BaseModel):
     palettes: dict[str, list[PaletteColorOut]] = Field(default_factory=dict)
     qualities: list[QualityOut]
     postprocessing: list[PostprocessingOut]
-    credit_rub_rate: float
     machine_hour_rub: float
     min_price_rub: float
 

@@ -1,7 +1,7 @@
 export type Role = 'student' | 'staff' | 'modeler' | 'printer' | 'admin'
 export type OrderStatus = 'new' | 'accepted' | 'printing' | 'done' | 'rejected' | 'cancelled'
-export type Billing = 'credits' | 'spool' | 'manual'
-export type SpoolMode = 'credits' | 'print'
+export type Billing = 'spool' | 'manual'
+export type SpoolMode = 'exchange' | 'print'
 export type SpoolStatus = 'offered' | 'accepted' | 'declined' | 'cancelled'
 
 export interface User {
@@ -37,10 +37,16 @@ export interface UserStats {
 
 export interface Me {
   user: User
-  balance_credits: number
-  balance_rub: number
-  credit_rub_rate: number
   stats: UserStats
+}
+
+export interface FileColor {
+  hex: string
+  name: string
+  share: number
+  triangles: number
+  area_mm2: number
+  volume_mm3: number | null
 }
 
 export interface ModelFile {
@@ -55,7 +61,16 @@ export interface ModelFile {
   triangles: number | null
   watertight: boolean | null
   parse_error: string | null
+  has_preview: boolean
+  colors: FileColor[]
+  multicolor: boolean
   created_at: string
+}
+
+export interface ColorMapping {
+  file_id: number
+  hex: string
+  color: string
 }
 
 export interface Material {
@@ -130,7 +145,6 @@ export interface MaterialsCatalog {
   palettes: Record<string, PaletteColor[]>
   qualities: Quality[]
   postprocessing: PostprocessingOption[]
-  credit_rub_rate: number
   machine_hour_rub: number
   min_price_rub: number
 }
@@ -138,7 +152,6 @@ export interface MaterialsCatalog {
 export interface BreakdownItem {
   label: string
   rub: number
-  credits: number
 }
 
 export interface PrinterFit {
@@ -150,18 +163,12 @@ export interface PrinterFit {
 
 export interface Quote {
   weight_g: number | null
-  price_credits: number
   price_rub: number
   material_rub: number
   machine_rub: number
   postprocessing_rub: number
-  credit_rub_rate: number
   print_minutes: number | null
   billing: Billing
-  amount_due_credits: number
-  amount_due_rub: number
-  balance_credits: number
-  balance_rub: number
   own_material: boolean
   spool_id: number | null
   warnings: string[]
@@ -169,6 +176,8 @@ export interface Quote {
   printer_fits: PrinterFit[]
   files_count: number
   can_place: boolean
+  color_map: ColorMapping[]
+  multicolor: boolean
 }
 
 export interface OrderDraft {
@@ -182,6 +191,7 @@ export interface OrderDraft {
   postprocessing: string[]
   printer_id: number | null
   spool_id: number | null
+  color_map?: ColorMapping[]
 }
 
 export interface OrderCreatePayload extends OrderDraft {
@@ -203,14 +213,14 @@ export interface OrderSummary {
   quantity: number
   postprocessing: string[]
   billing: Billing
-  charged: boolean
   weight_g: number | null
-  price_credits: number
   price_rub: number
   print_minutes: number | null
   deadline: string | null
   spool_id: number | null
   decline_reason: string
+  color_map: ColorMapping[]
+  multicolor: boolean
   created_at: string
   updated_at: string
   user: UserShort
@@ -246,10 +256,9 @@ export interface Spool {
   remaining_g: number
   price_per_kg_rub: number
   value_rub: number
-  value_credits: number
   mode: SpoolMode
   status: SpoolStatus
-  credits_issued: number
+  payout_rub: number
   note: string
   created_at: string
   accepted_at: string | null
@@ -279,9 +288,6 @@ export interface AuthConfig {
   demo_mode: boolean
   google_enabled: boolean
   telegram_bot_username: string | null
-  welcome_credits: number
-  staff_welcome_credits: number
-  credit_rub_rate: number
   public_url: string
 }
 
@@ -293,22 +299,12 @@ export interface AdminStats {
   rejected: number
   users: number
   done_grams_month: number
-  credits_balance_total: number
   recent: OrderSummary[]
 }
 
 export interface AdminUser {
   user: User
-  balance_credits: number
   orders_count: number
-}
-
-export interface Transaction {
-  id: number
-  delta: number
-  reason: string
-  order_id: number | null
-  created_at: string
 }
 
 export interface PrinterInput {

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { filesApi, formatApiError, materialsApi, ordersApi, printersApi, spoolsApi } from '../../api/client'
@@ -10,10 +10,13 @@ import {
   formatNumber,
   formatRub,
   formatWeight,
+  plural,
 } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
 import { printerFit, printerSizeLabel } from '../../data/printers'
 import type {
+  ColorMapping,
+  ColorOption,
   MaterialsCatalog,
   ModelFile,
   PaletteColor,
@@ -23,6 +26,12 @@ import type {
   Spool,
 } from '../../types'
 import { FileDropzone } from '../../components/file-dropzone/FileDropzone'
+import { ModelThumb } from '../../components/model-viewer/ModelThumb'
+import {
+  THUMBNAIL_BACKFILL_BYTES,
+  THUMBNAIL_MAX_SOURCE_BYTES,
+  THUMBNAIL_MAX_TRIANGLES,
+} from '../../components/model-viewer/thumbnailLimits'
 import { ErrorBanner } from '../../components/ui/Feedback'
 import { useToast } from '../../components/ui/Toast'
 import {
@@ -32,9 +41,10 @@ import {
   CheckIcon,
   CoinsIcon,
   CubeIcon,
-  DownloadIcon,
+  DropperIcon,
   FileIcon,
   FlexIcon,
+  PaintIcon,
   PrinterIcon,
   SearchIcon,
   ShieldIcon,
@@ -142,6 +152,42 @@ function todayISO(): string {
   return new Date().toISOString().slice(0, 10)
 }
 
+async function fetchModelBuffer(fileId: number): Promise<ArrayBuffer> {
+  const response = await fetch(filesApi.contentUrl(fileId), { credentials: 'include' })
+  if (!response.ok) throw new Error('Не удалось скачать модель')
+  return response.arrayBuffer()
+}
+
+function normalizeHex(hex: string): string {
+  return hex.trim().toLowerCase()
+}
+
+function parseHexColor(hex: string): [number, number, number] | null {
+  const value = hex.trim().replace('#', '')
+  if (value.length !== 6) return null
+  const number = Number.parseInt(value, 16)
+  if (Number.isNaN(number)) return null
+  return [(number >> 16) & 255, (number >> 8) & 255, number & 255]
+}
+
+function nearestColorCode(hex: string, options: ColorOption[]): string {
+  const source = parseHexColor(hex)
+  if (!source || !options.length) return options[0]?.code ?? 'black'
+  let best = options[0]
+  let bestDistance = Infinity
+  for (const option of options) {
+    const target = parseHexColor(option.hex)
+    if (!target) continue
+    const distance =
+      (source[0] - target[0]) ** 2 + (source[1] - target[1]) ** 2 + (source[2] - target[2]) ** 2
+    if (distance < bestDistance) {
+      bestDistance = distance
+      best = option
+    }
+  }
+  return best.code
+}
+
 export function NewOrder() {
   const navigate = useNavigate()
   const { push } = useToast()
@@ -165,12 +211,48 @@ export function NewOrder() {
   const [printerQuery, setPrinterQuery] = useState('')
   const [step, setStep] = useState<Step>(1)
   const [quantities, setQuantities] = useState<Record<number, number>>({})
+  const [colorMap, setColorMap] = useState<Record<number, Record<string, string>>>({})
+  const [activeSource, setActiveSource] = useState<{ fileId: number; hex: string } | null>(null)
+  const [pickMode, setPickMode] = useState(false)
+
+  const previewQueue = useRef<Promise<void>>(Promise.resolve())
+  const previewRequested = useRef<Set<number>>(new Set())
+
+  /**
+   * Превью рисуем в браузере тем же стартовым ракурсом, что и просмотрщик,
+   * и отправляем готовый PNG на сервер. Очередь последовательная: не плодим
+   * WebGL-контексты и не грузим CPU пачкой моделей.
+   */
+  const queueThumbnail = (record: ModelFile, source: Blob | (() => Promise<ArrayBuffer>)) => {
+    if (record.has_preview) return
+    if (record.size_bytes > THUMBNAIL_MAX_SOURCE_BYTES) return
+    if ((record.triangles ?? 0) > THUMBNAIL_MAX_TRIANGLES) return
+    if (previewRequested.current.has(record.id)) return
+    previewRequested.current.add(record.id)
+
+    previewQueue.current = previewQueue.current
+      .then(async () => {
+        const buffer = source instanceof Blob ? await source.arrayBuffer() : await source()
+        const { renderModelThumbnail } = await import(
+          '../../components/model-viewer/modelThumbnail'
+        )
+        const png = await renderModelThumbnail(buffer, record.ext)
+        if (!png) return
+        await filesApi.uploadPreview(record.id, png)
+        setFiles((current) =>
+          current.map((item) =>
+            item.id === record.id ? { ...item, has_preview: true } : item,
+          ),
+        )
+      })
+      .catch(() => undefined)
+  }
 
   useEffect(() => {
     materialsApi
       .get()
       .then(setCatalog)
-      .catch(() => setError('Не удалось загрузить каталог материалов — обновите страницу'))
+      .catch(() => setError('Не удалось загрузить каталог материалов. Обновите страницу'))
     printersApi.list().then(setPrinters).catch(() => undefined)
     spoolsApi.mine().then(setSpools).catch(() => undefined)
     filesApi
@@ -183,8 +265,14 @@ export function NewOrder() {
         })
         setActiveId((current) => current ?? rows[0].id)
         setRestored(true)
+        rows.forEach((row) => {
+          if (row.size_bytes > THUMBNAIL_BACKFILL_BYTES) return
+          queueThumbnail(row, () => fetchModelBuffer(row.id))
+        })
       })
       .catch(() => undefined)
+    // queueThumbnail работает через refs и setState — пересоздавать эффект не нужно.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const activeFile = useMemo(
@@ -193,6 +281,7 @@ export function NewOrder() {
   )
 
   const cat = catalog ?? FALLBACK_CATALOG
+  const catalogReady = catalog !== null
 
   const selectedMaterial = useMemo(
     () => cat.materials.find((material) => material.code === form.material),
@@ -212,6 +301,110 @@ export function NewOrder() {
     () => cat.qualities.find((quality) => quality.code === form.quality),
     [cat, form.quality],
   )
+
+  const multicolorFiles = useMemo(() => files.filter((file) => file.multicolor), [files])
+
+  useEffect(() => {
+    if (!colorOptions.length) return
+    setColorMap((current) => {
+      let changed = false
+      const next: Record<number, Record<string, string>> = { ...current }
+      for (const key of Object.keys(next)) {
+        if (!files.some((file) => file.id === Number(key))) {
+          delete next[Number(key)]
+          changed = true
+        }
+      }
+      for (const file of multicolorFiles) {
+        const previous = current[file.id] ?? {}
+        const mapping: Record<string, string> = {}
+        const sourceKeys = (file.colors ?? []).map((color) => normalizeHex(color.hex))
+        for (const hex of sourceKeys) {
+          const existing = previous[hex]
+          if (existing && colorOptions.some((option) => option.code === existing)) {
+            mapping[hex] = existing
+          } else {
+            mapping[hex] = nearestColorCode(hex, colorOptions)
+            changed = true
+          }
+        }
+        const previousKeys = Object.keys(previous)
+        if (
+          previousKeys.length !== sourceKeys.length ||
+          previousKeys.some((key) => !sourceKeys.includes(key))
+        ) {
+          changed = true
+        }
+        next[file.id] = mapping
+      }
+      return changed ? next : current
+    })
+  }, [multicolorFiles, colorOptions, files])
+
+  const colorPayload = useMemo<ColorMapping[]>(() => {
+    if (form.spool_id) return []
+    const rows: ColorMapping[] = []
+    for (const file of multicolorFiles) {
+      const mapping = colorMap[file.id]
+      if (!mapping) continue
+      for (const [hex, color] of Object.entries(mapping)) {
+        rows.push({ file_id: file.id, hex, color })
+      }
+    }
+    return rows
+  }, [colorMap, form.spool_id, multicolorFiles])
+
+  const viewerColorMap = useMemo(() => {
+    if (!activeFile) return {}
+    const mapping = colorMap[activeFile.id] ?? {}
+    const result: Record<string, string> = {}
+    for (const color of activeFile.colors ?? []) {
+      const hex = normalizeHex(color.hex)
+      const code = mapping[hex] ?? nearestColorCode(hex, colorOptions)
+      const option =
+        colorOptions.find((item) => item.code === code) ??
+        cat.colors.find((item) => item.code === code)
+      if (option) result[hex] = normalizeHex(option.hex)
+    }
+    return result
+  }, [activeFile, colorMap, colorOptions, cat.colors])
+
+  const activeSourceHex =
+    activeFile && activeSource?.fileId === activeFile.id ? activeSource.hex : null
+
+  useEffect(() => {
+    if (!colorPayload.length) return
+    const code = colorPayload[0].color
+    setForm((current) => (current.color === code ? current : { ...current, color: code }))
+  }, [colorPayload])
+
+  useEffect(() => {
+    if (!activeFile || !activeFile.multicolor) {
+      setActiveSource(null)
+      setPickMode(false)
+      return
+    }
+    setActiveSource((current) => (current?.fileId === activeFile.id ? current : null))
+    setPickMode(false)
+  }, [activeFile?.id, activeFile?.multicolor])
+
+  const handlePickColor = useCallback(
+    (hex: string) => {
+      if (!activeFile) return
+      setActiveSource({ fileId: activeFile.id, hex: normalizeHex(hex) })
+      setPickMode(false)
+    },
+    [activeFile],
+  )
+
+  const togglePickMode = useCallback(() => setPickMode((value) => !value), [])
+
+  const updateColorMapping = (fileId: number, hex: string, color: string) => {
+    setColorMap((current) => ({
+      ...current,
+      [fileId]: { ...(current[fileId] ?? {}), [hex]: color },
+    }))
+  }
 
   useEffect(() => {
     if (!colorOptions.length) return
@@ -260,6 +453,7 @@ export function NewOrder() {
           postprocessing: form.postprocessing,
           printer_id: form.printer_id,
           spool_id: form.spool_id,
+          color_map: colorPayload,
         })
         .then((data) => {
           if (cancelled) return
@@ -286,6 +480,7 @@ export function NewOrder() {
     form.postprocessing,
     form.printer_id,
     form.spool_id,
+    colorPayload,
   ])
 
   const fitById = useMemo(() => {
@@ -402,6 +597,7 @@ export function NewOrder() {
               : { ...current, title: record.orig_filename.replace(/\.[^.]+$/, '') },
           )
           setUploads((current) => current.filter((task) => task.id !== taskId))
+          queueThumbnail(record, file)
           if (record.parse_error) {
             push(`«${record.orig_filename}»: ${record.parse_error}`, 'info')
           } else {
@@ -433,7 +629,7 @@ export function NewOrder() {
   const submit = async () => {
     setError('')
     if (!files.length) {
-      setError('Сначала загрузите файл модели — STL, OBJ или 3MF')
+      setError('Сначала загрузите файл модели: STL, OBJ или 3MF')
       setStep(1)
       return
     }
@@ -457,6 +653,7 @@ export function NewOrder() {
         postprocessing: form.postprocessing,
         printer_id: form.printer_id,
         spool_id: form.spool_id,
+        color_map: colorPayload,
       })
       push(`Заявка ${order.number} создана`, 'success')
       navigate(`/orders/${order.id}`, { state: { created: true } })
@@ -472,30 +669,22 @@ export function NewOrder() {
     if (current.billing === 'spool') {
       return {
         value: formatRub(current.price_rub),
-        secondary: `${current.price_credits} кр.`,
+        secondary: '',
         label: 'работа; пластик заказчика',
-        note: `Спишется ${current.price_credits} кр. с баланса, материал не начисляется`,
-      }
-    }
-    if (current.billing === 'credits') {
-      return {
-        value: formatRub(current.price_rub),
-        secondary: `${current.price_credits} кр.`,
-        label: 'с баланса кредитов',
-        note: `Баланс: ${current.balance_credits} кр. · ${formatRub(current.balance_rub)}`,
+        note: 'Оплата работы напрямую печатнику',
       }
     }
     return {
-      value: 'По согласованию',
-      secondary: formatRub(current.price_rub),
-      label: 'оператор подтвердит оплату',
-      note: `Ориентир: ${formatRub(current.price_rub)} · ${current.price_credits} кр.`,
+      value: formatRub(current.price_rub),
+      secondary: '',
+      label: 'оплата напрямую печатнику',
+      note: 'Итоговую цену подтвердит печатник',
     }
   }
 
   const goToStep = (next: Step) => {
     if (next !== 1 && !files.length) {
-      setError('Сначала загрузите файл модели — STL, OBJ или 3MF')
+      setError('Сначала загрузите файл модели: STL, OBJ или 3MF')
       setStep(1)
       return
     }
@@ -509,10 +698,8 @@ export function NewOrder() {
 
   const billingNote = quote
     ? quote.billing === 'spool'
-      ? 'Пластик заказчика не начисляется — оплата работы с баланса'
-      : quote.billing === 'credits'
-        ? 'Оплата спишется с баланса кредитов'
-        : 'Оплата подтверждается оператором'
+      ? 'Пластик заказчика: оплачивается работа и постобработка'
+      : 'Оплата напрямую печатнику после согласования'
     : ''
 
   const canSubmit = !submitting && !quoteLoading && Boolean(quote?.can_place) && !quoteError
@@ -548,6 +735,7 @@ export function NewOrder() {
         <div className="step1-layout">
           <div className="step1-visual">
             {activeFile ? (
+              <>
               <section className="card viewer-card">
                 <div className="viewer-card-head">
                   <div>
@@ -578,14 +766,123 @@ export function NewOrder() {
                     </div>
                   }
                 >
-                  <ModelViewer file={activeFile} colorHex={selectedColor?.hex ?? '#8b929e'} />
+                  <ModelViewer
+                    file={activeFile}
+                    colorHex={selectedColor?.hex ?? '#8b929e'}
+                    colorMap={activeFile.multicolor ? viewerColorMap : undefined}
+                    pickMode={activeFile.multicolor && pickMode}
+                    activeColor={activeFile.multicolor ? activeSourceHex : null}
+                    onPickColor={activeFile.multicolor ? handlePickColor : undefined}
+                    onTogglePickMode={activeFile.multicolor ? togglePickMode : undefined}
+                    className={activeFile.multicolor ? 'viewer-multicolor' : ''}
+                    showHint={false}
+                  />
                 </Suspense>
               </section>
+              {activeFile.multicolor ? (
+                <section className="card color-map-card">
+                  <div className="section-head">
+                    <div>
+                      <h2>Цвета модели</h2>
+                      <p>
+                        В файле {activeFile.colors.length}{' '}
+                        {plural(activeFile.colors.length, 'цвет', 'цвета', 'цветов')}. Назначьте пластик
+                        каждому или найдите цвет на модели.
+                      </p>
+                    </div>
+                    <PaintIcon size={22} />
+                  </div>
+
+                  {form.spool_id ? (
+                    <p className="hint">
+                      Своя катушка: печать одним цветом, раскладка по цветам не передаётся.
+                    </p>
+                  ) : (
+                    <>
+                      <div className="color-map-list">
+                        {activeFile.colors.map((color) => {
+                          const hex = normalizeHex(color.hex)
+                          const code =
+                            colorMap[activeFile.id]?.[hex] ?? nearestColorCode(hex, colorOptions)
+                          const target = colorOptions.find((item) => item.code === code)
+                          const grams =
+                            quote?.weight_g && files.length === 1 ? quote.weight_g * color.share : null
+                          const isActive = activeSourceHex === hex
+                          return (
+                            <div
+                              key={hex}
+                              className={`color-map-row${isActive ? ' is-active' : ''}`}
+                            >
+                              <div className="color-map-source">
+                                <span
+                                  className="color-map-dot"
+                                  style={{ background: color.hex }}
+                                  aria-hidden="true"
+                                />
+                                <span className="color-map-name">
+                                  <strong>{color.name || color.hex.toUpperCase()}</strong>
+                                  <small>
+                                    {Math.round(color.share * 100)}% модели
+                                    {grams ? ` · ~${formatWeight(grams)}` : ''}
+                                  </small>
+                                </span>
+                              </div>
+                              <div className="color-map-target">
+                                <label className="color-map-select">
+                                  <span className="sr-only">
+                                    Пластик для цвета {color.name || color.hex}
+                                  </span>
+                                  <select
+                                    className="select select-sm"
+                                    value={code}
+                                    onChange={(event) =>
+                                      updateColorMapping(activeFile.id, hex, event.target.value)
+                                    }
+                                  >
+                                    {colorOptions.map((item) => (
+                                      <option key={item.code} value={item.code}>
+                                        {item.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <span
+                                  className="color-map-target-dot"
+                                  style={{ background: target?.hex ?? '#8b929e' }}
+                                  aria-hidden="true"
+                                />
+                                <button
+                                  type="button"
+                                  className={`icon-btn${isActive && pickMode ? ' is-active' : ''}`}
+                                  onClick={() => {
+                                    setActiveSource({ fileId: activeFile.id, hex })
+                                    setPickMode(true)
+                                  }}
+                                  title="Найти этот цвет на модели"
+                                  aria-label={`Найти цвет ${color.name || color.hex} на модели`}
+                                >
+                                  <DropperIcon size={16} />
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                      <p className="hint">
+                        {pickMode
+                          ? 'Кликните по детали в модели, чтобы выбрать её цвет.'
+                          : 'Пипетка на строке включает выбор цвета кликом по модели.'}
+                      </p>
+                    </>
+                  )}
+                </section>
+              ) : null}
+            </>
             ) : (
               <section className="card viewer-card viewer-empty">
                 <CubeIcon size={38} />
                 <strong>Здесь появится предпросмотр</strong>
-                <span>Загрузите модель справа — покажем её в 3D.</span>
+                <span>Загрузите модель справа, покажем её в 3D.</span>
               </section>
             )}
           </div>
@@ -595,7 +892,7 @@ export function NewOrder() {
               <div className="section-head">
                 <div>
                   <h2>1. Модели</h2>
-                  <p>Добавьте один или несколько файлов — каждый проверим автоматически.</p>
+                  <p>Добавьте один или несколько файлов: каждый проверим автоматически.</p>
                 </div>
                 <span className="step-chip">STL · OBJ · 3MF</span>
               </div>
@@ -644,22 +941,26 @@ export function NewOrder() {
                     <div
                       key={file.id}
                       className={`file-row${activeFile?.id === file.id ? ' is-active' : ''}`}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => setActiveId(file.id)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' || event.key === ' ') setActiveId(file.id)
-                      }}
                     >
-                      <span className="file-ext">{file.ext.replace('.', '').toUpperCase()}</span>
-                      <span className="file-main">
-                        <strong>{file.orig_filename}</strong>
-                        <small>
-                          {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
-                          {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
-                        </small>
-                        {file.parse_error ? <em className="file-error">{file.parse_error}</em> : null}
-                      </span>
+                      <button
+                        type="button"
+                        className="file-select"
+                        aria-pressed={activeFile?.id === file.id}
+                        onClick={() => setActiveId(file.id)}
+                      >
+                        <ModelThumb file={file} />
+                        <span className="file-main">
+                          <strong>{file.orig_filename}</strong>
+                          <small>
+                            {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
+                            {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
+                            {file.multicolor
+                              ? ` · ${file.colors.length} ${plural(file.colors.length, 'цвет', 'цвета', 'цветов')}`
+                              : ''}
+                          </small>
+                          {file.parse_error ? <em className="file-error">{file.parse_error}</em> : null}
+                        </span>
+                      </button>
                       {activeFile?.id === file.id ? (
                         <span className="file-active-mark">
                           <CheckIcon size={16} />
@@ -717,7 +1018,7 @@ export function NewOrder() {
             <section className="card purpose-card">
               <div className="section-head">
                 <div>
-                  <h2>2. Назначение</h2>
+                  <h2>2. Параметры печати</h2>
                   <p>Пластик и заполнение подберутся автоматически.</p>
                 </div>
               </div>
@@ -767,7 +1068,7 @@ export function NewOrder() {
             <div className="section-head">
               <div>
                 <h2>3. Точные настройки</h2>
-                <p>Можно оставить как есть — значения уже подобраны по назначению.</p>
+                <p>Можно оставить как есть: значения уже подобраны по назначению.</p>
               </div>
               <span className="step-chip">необязательно</span>
             </div>
@@ -792,19 +1093,20 @@ export function NewOrder() {
                     key={material.code}
                     type="button"
                     className={`material-option${form.material === material.code ? ' is-selected' : ''}${
-                      material.in_stock ? '' : ' is-out'
+                      catalogReady && !material.in_stock ? ' is-out' : ''
                     }`}
                     onClick={() => update('material', material.code)}
                   >
                     <span className="material-top">
                       <strong>{material.label}</strong>
                       <span className={`material-stock stock-${material.stock_status}`}>
-                        {STOCK_LABELS[material.stock_status]}
+                        {catalogReady ? STOCK_LABELS[material.stock_status] : 'нет данных'}
                       </span>
                     </span>
                     <span className="material-vendor">{material.vendor}</span>
                     <span className="material-price">
-                      {formatRub(material.price_per_kg_rub)}/кг · {formatNumber(material.stock_g)} г
+                      {formatRub(material.price_per_kg_rub)}/кг ·{' '}
+                      {catalogReady ? `${formatNumber(material.stock_g)} г` : 'остаток не загружен'}
                     </span>
                   </button>
                 ))}
@@ -817,10 +1119,10 @@ export function NewOrder() {
                       Производитель <b>{selectedMaterial.vendor}</b>
                     </span>
                     <span>
-                      Сопло <b>{selectedMaterial.nozzle_temp_c ?? '—'}°C</b>
+                      Сопло <b>{selectedMaterial.nozzle_temp_c ?? 'нет'}°C</b>
                     </span>
                     <span>
-                      Стол <b>{selectedMaterial.bed_temp_c ?? '—'}°C</b>
+                      Стол <b>{selectedMaterial.bed_temp_c ?? 'нет'}°C</b>
                     </span>
                     <span>
                       Камера <b>{selectedMaterial.chamber_required ? 'нужна' : 'не нужна'}</b>
@@ -861,13 +1163,18 @@ export function NewOrder() {
                   ))}
                 </div>
                 <span className="hint">
-                  {selectedColor?.label ?? '—'} ·{' '}
+                  {selectedColor?.label ?? 'не выбран'} ·{' '}
                   {form.spool_id
                     ? 'своя катушка: цвет может быть любым'
                     : cat.palettes?.[form.material]?.length
                       ? 'палитра мастерской'
                       : 'стандартная палитра: печатники ещё не заполнили цвета'}
                 </span>
+                {multicolorFiles.length ? (
+                  <span className="hint">
+                    Для многоцветной модели основной цвет берётся из раскладки на шаге «Модели».
+                  </span>
+                ) : null}
               </div>
             </div>
 
@@ -1074,8 +1381,8 @@ export function NewOrder() {
                 <div>
                   <h2>5. Материал заказчика</h2>
                   <p>
-                    Если вы передали катушку мастерской, пластик не оплачивается — только работа и
-                    постобработка.
+                    Если вы передали катушку мастерской, пластик не оплачивается: платите только за
+                    работу и постобработку.
                   </p>
                 </div>
                 <WeightIcon size={22} />
@@ -1089,7 +1396,7 @@ export function NewOrder() {
                 >
                   <CoinsIcon size={17} />
                   <span>
-                    <strong>Оплатить пластик</strong>
+                    <strong>Пластик мастерской</strong>
                     <small>Материал войдёт в стоимость</small>
                   </span>
                 </button>
@@ -1151,8 +1458,8 @@ export function NewOrder() {
               <div>
                 <h2>Есть своя катушка?</h2>
                 <p>
-                  Передайте её мастерской: пластик не будет входить в стоимость печати, а при обмене
-                  на кредиты мы зачислим его стоимость по цене за килограмм.
+                  Передайте её мастерской: пластик не будет входить в стоимость печати, а при сдаче
+                  зачислим его стоимость по цене за килограмм.
                 </p>
               </div>
               <Link to="/profile" className="btn btn-soft btn-sm">
@@ -1170,7 +1477,7 @@ export function NewOrder() {
               <div className="section-head">
                 <div>
                   <h2>Подтверждение</h2>
-                  <p>Проверьте детали перед отправкой. Чек можно скачать в PDF.</p>
+                  <p>Проверьте детали перед отправкой. Чек можно распечатать.</p>
                 </div>
                 <CheckIcon size={22} />
               </div>
@@ -1225,6 +1532,15 @@ export function NewOrder() {
                     <span>Цвет</span>
                     <b>{selectedColor?.label ?? form.color}</b>
                   </div>
+                  {colorPayload.length > 1 ? (
+                    <div>
+                      <span>Цвета 3MF</span>
+                      <b>
+                        {colorPayload.length}{' '}
+                        {plural(colorPayload.length, 'цвет', 'цвета', 'цветов')}
+                      </b>
+                    </div>
+                  ) : null}
                   <div>
                     <span>Качество</span>
                     <b>{selectedQuality?.label ?? form.quality}</b>
@@ -1258,7 +1574,6 @@ export function NewOrder() {
                         <tr key={item.label}>
                           <td>{item.label}</td>
                           <td>{formatRub(item.rub)}</td>
-                          <td>{item.credits} кр.</td>
                         </tr>
                       ))}
                     </tbody>
@@ -1267,8 +1582,7 @@ export function NewOrder() {
 
                 <div className="receipt-total">
                   <span>{billingNote}</span>
-                  <b>{quote ? formatRub(quote.price_rub) : '—'}</b>
-                  <small>{quote ? `${quote.price_credits} кр.` : ''}</small>
+                  <b>{quote ? formatRub(quote.price_rub) : 'нет расчёта'}</b>
                 </div>
 
                 {quote && (quote.weight_g != null || quote.print_minutes != null) ? (
@@ -1290,7 +1604,7 @@ export function NewOrder() {
                   onClick={() => window.print()}
                   disabled={!files.length}
                 >
-                  <DownloadIcon size={17} /> Скачать чек (PDF)
+                  <PrinterIcon size={17} /> Распечатать чек
                 </button>
                 <button
                   type="button"
@@ -1355,10 +1669,7 @@ export function NewOrder() {
                       {quote.breakdown.map((item) => (
                         <li key={item.label}>
                           <span>{item.label}</span>
-                          <b>
-                            {formatRub(item.rub)}
-                            <small>{item.credits} кр.</small>
-                          </b>
+                          <b>{formatRub(item.rub)}</b>
                         </li>
                       ))}
                     </ul>
@@ -1418,7 +1729,7 @@ export function NewOrder() {
           {files.length ? (
             <>
               <small>Оценка</small>
-              <strong>{quote ? formatRub(quote.price_rub) : quoteLoading ? '…' : '—'}</strong>
+              <strong>{quote ? formatRub(quote.price_rub) : quoteLoading ? '…' : 'нет расчёта'}</strong>
             </>
           ) : (
             <small>Загрузите модель, чтобы увидеть цену</small>

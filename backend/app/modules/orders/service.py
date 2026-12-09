@@ -14,8 +14,7 @@ from app.modules.orders.orm import Order, OrderEvent
 from app.modules.printers.orm import Printer
 from app.modules.spools import service as spools_service
 from app.modules.spools.orm import Spool
-from app.modules.users import service as users_service
-from app.modules.users.orm import CreditTransaction, User
+from app.modules.users.orm import User
 from app.services import pricing
 
 
@@ -87,6 +86,71 @@ def _dims(bbox: list[float]) -> str:
     return "×".join(f"{float(value):.1f}".rstrip("0").rstrip(".") for value in bbox)
 
 
+def _normalize_hex(value: str) -> str | None:
+    raw = (value or "").strip().lstrip("#")
+    if len(raw) not in (6, 8):
+        return None
+    try:
+        int(raw[:6], 16)
+    except ValueError:
+        return None
+    return f"#{raw[:6].lower()}"
+
+
+def _file_color_hexes(file: StoredFile) -> set[str]:
+    colors = file.colors if isinstance(file.colors, list) else []
+    result: set[str] = set()
+    for item in colors:
+        if not isinstance(item, dict):
+            continue
+        value = _normalize_hex(str(item.get("hex", "")))
+        if value:
+            result.add(value)
+    return result
+
+
+def _resolve_color_map(files: list[StoredFile], entries: list) -> list[dict]:
+    by_id = {file.id: file for file in files}
+    color_codes = {item["code"] for item in pricing.COLORS}
+    result: list[dict] = []
+    seen: set[tuple[int, str]] = set()
+    for entry in entries:
+        file = by_id.get(entry.file_id)
+        if file is None:
+            raise OrderError("Цвет модели относится к файлу, которого нет в заявке", 422)
+        hex_value = _normalize_hex(entry.hex)
+        if hex_value is None:
+            raise OrderError("Некорректный цвет модели в раскладке", 422)
+        if hex_value not in _file_color_hexes(file):
+            raise OrderError(f"В файле «{file.orig_filename}» нет цвета {hex_value}", 422)
+        color = entry.color.strip().lower()
+        if color not in color_codes:
+            raise OrderError("Неизвестный цвет в раскладке", 422)
+        key = (file.id, hex_value)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append({"file_id": file.id, "hex": hex_value, "color": color})
+    return result
+
+
+async def _ensure_colors_available(
+    db: AsyncSession, material: str, colors: set[str], *, own_material: bool
+) -> None:
+    if own_material:
+        return
+    for color in sorted(colors):
+        if await materials_service.color_available(db, material, color):
+            continue
+        label = pricing.color_label(color)
+        material_label = pricing.material_label(material)
+        raise OrderError(
+            f"Цвет «{label}» для {material_label} не заявлен в палитре мастерской. "
+            "Выберите цвет из доступных: так заказ не придётся отменять.",
+            422,
+        )
+
+
 def printer_fits(
     printers: list[Printer], files: list[StoredFile], material: str
 ) -> list[dict]:
@@ -133,7 +197,7 @@ def _fit_warnings(
     else:
         capable = [printer for printer in printers if material in (printer.materials or [])]
         if not printers:
-            warnings.append("Парк принтеров не настроен — оператор подберёт оборудование.")
+            warnings.append("Парк принтеров не настроен: оператор подберёт оборудование.")
         elif not capable:
             warnings.append(f"Сейчас нет активного принтера с материалом {material}.")
         else:
@@ -141,13 +205,13 @@ def _fit_warnings(
                 if file.bbox and not any(_fits(file.bbox, printer) for printer in capable):
                     warnings.append(
                         f"«{file.orig_filename}» ({_dims(file.bbox)} мм) не помещается ни в один принтер "
-                        "с этим материалом — потребуется масштаб или разбиение."
+                        "с этим материалом: потребуется масштаб или разбиение."
                     )
 
     for file in files:
         if file.bbox and max(file.bbox) > 1000:
             warnings.append(
-                f"«{file.orig_filename}»: габариты {_dims(file.bbox)} мм выглядят подозрительно — "
+                f"«{file.orig_filename}»: габариты {_dims(file.bbox)} мм выглядят подозрительно. "
                 "возможно, модель в дюймах или метрах."
             )
         if file.watertight is False:
@@ -159,22 +223,15 @@ def _fit_warnings(
 
 def _decide_billing(
     weight_g: float | None,
-    price_credits: int,
-    balance: int,
     *,
     own_material: bool,
     spool_ok: bool,
 ) -> str:
+    """Оплата всегда идёт напрямую печатнику; billing отмечает только свою катушку."""
     if weight_g is None:
         return "manual"
-    if own_material:
-        if spool_ok and balance >= price_credits:
-            return "spool"
-        return "manual"
-    if price_credits <= 0:
-        return "credits"
-    if balance >= price_credits:
-        return "credits"
+    if own_material and spool_ok:
+        return "spool"
     return "manual"
 
 
@@ -190,6 +247,18 @@ async def build_quote(
 
     prices = await materials_service.price_map(db)
     own_material = payload.spool_id is not None
+    color_map = _resolve_color_map(files, payload.color_map) if payload.color_map else []
+
+    color_codes = {item["code"] for item in pricing.COLORS}
+    primary_color = color_map[0]["color"] if color_map else payload.color
+    if primary_color not in color_codes:
+        raise OrderError("Неизвестный цвет", 422)
+
+    # Своя катушка снимает ограничение палитры: цвет задаёт заказчик.
+    requested_colors = {primary_color} | {item["color"] for item in color_map}
+    await _ensure_colors_available(
+        db, payload.material, requested_colors, own_material=own_material
+    )
 
     quantities_by_id: dict[int, int] = {}
     if payload.quantities:
@@ -216,30 +285,30 @@ async def build_quote(
     except ValueError as error:
         raise OrderError(str(error), 422) from error
 
-    # Своя катушка закрывает потребность в цвете: проверяем только склад
-    # мастерской, а не палитру печатников.
-    if not own_material and not await materials_service.color_available(
-        db, payload.material, payload.color
-    ):
-        label = pricing.material_label(payload.material)
-        color = pricing.color_label(payload.color)
-        raise OrderError(
-            f"Цвет «{color}» для {label} не заявлен в палитре мастерской. "
-            "Выберите цвет из доступных — так заказ не придётся отменять.",
-            422,
-        )
-
-    balance = await users_service.balance_credits(db, user.id)
     printers = await _active_printers(db)
     fits = printer_fits(printers, files, payload.material)
 
     warnings = list(base["warnings"])
     warnings.extend(_fit_warnings(printers, files, payload.material, payload.printer_id))
 
+    multicolor_files = [file for file in files if file.multicolor]
+    if multicolor_files and not color_map:
+        warnings.append(
+            "В 3MF несколько цветов: распределите их по пластику или уточните у печатника."
+        )
+    if len(color_map) > 1:
+        warnings.append("Многоцветная печать: печатник может добавить время на смену цвета.")
+    if color_map:
+        for file in multicolor_files:
+            mapped = {item["hex"] for item in color_map if item["file_id"] == file.id}
+            if len(mapped) < len(_file_color_hexes(file)):
+                warnings.append(f"«{file.orig_filename}»: распределены не все цвета модели.")
+                break
+
     spool: Spool | None = None
     if payload.spool_id is not None:
         if base["weight_g"] is None:
-            warnings.append("Вес пока неизвестен — катушку нельзя зарезервировать до анализа модели.")
+            warnings.append("Вес пока неизвестен: катушку нельзя зарезервировать до анализа модели.")
         else:
             try:
                 spool = await spools_service.get_for_order(
@@ -250,8 +319,6 @@ async def build_quote(
 
     billing = _decide_billing(
         base["weight_g"],
-        int(base["price_credits"]),
-        balance,
         own_material=own_material,
         spool_ok=spool is not None,
     )
@@ -259,32 +326,17 @@ async def build_quote(
     material = await materials_service.get_material(db, payload.material)
     if material and material["stock_g"] <= 0 and not own_material:
         warnings.append(
-            f"{pricing.material_label(payload.material)} сейчас нет на складе — оператор подтвердит наличие или срок."
+            f"{pricing.material_label(payload.material)} сейчас нет на складе: оператор подтвердит наличие или срок."
         )
 
-    if billing == "manual" and base["weight_g"] is not None:
-        if own_material and spool is None:
-            warnings.append("Катушка не выбрана или не принята — материал будет оплачен как обычно.")
-        if balance < int(base["price_credits"]):
-            warnings.append(
-                f"Кредитов недостаточно ({balance} из {base['price_credits']}) — заявку подтвердит оператор."
-            )
-
-    amount_due = int(base["price_credits"]) if billing in ("credits", "spool") else 0
     return {
         "weight_g": base["weight_g"],
-        "price_credits": int(base["price_credits"]),
         "price_rub": int(base["price_rub"]),
         "material_rub": base["material_rub"],
         "machine_rub": base["machine_rub"],
         "postprocessing_rub": base["postprocessing_rub"],
-        "credit_rub_rate": base["credit_rub_rate"],
         "print_minutes": base["print_minutes"],
         "billing": billing,
-        "amount_due_credits": amount_due,
-        "amount_due_rub": pricing.credits_to_rub(amount_due),
-        "balance_credits": balance,
-        "balance_rub": pricing.credits_to_rub(balance),
         "own_material": own_material,
         "spool_id": payload.spool_id,
         "warnings": warnings,
@@ -296,21 +348,21 @@ async def build_quote(
         "quantities": base["quantities"],
         "postprocessing": base["postprocessing"],
         "can_place": bool(files),
+        "color_map": color_map,
+        "multicolor": len(color_map) > 1,
     }
 
 
 async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> Order:
     if payload.deadline and payload.deadline < date.today():
-        raise OrderError("Дедлайн уже прошёл — выберите другую дату", 422)
-    if payload.color not in {color["code"] for color in pricing.COLORS}:
-        raise OrderError("Неизвестный цвет", 422)
+        raise OrderError("Дедлайн уже прошёл. Выберите другую дату", 422)
 
     files = await load_files(db, user, payload.file_ids, require=True)
     quote = await build_quote(db, user, payload, files=files)
     if payload.spool_id is not None and quote["weight_g"] is None:
         raise OrderError(
-            "Не удалось определить вес модели — катушку нельзя применить. "
-            "Загрузите другой файл или выберите оплату кредитами.",
+            "Не удалось определить вес модели: катушку нельзя применить. "
+            "Загрузите другой файл или оформите заказ без катушки.",
             422,
         )
 
@@ -335,7 +387,8 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
         title=title[:255],
         comment=payload.comment.strip()[:4000],
         material=payload.material,
-        color=payload.color,
+        color=quote["color_map"][0]["color"] if quote["color_map"] else payload.color,
+        color_map=quote["color_map"],
         quality=payload.quality,
         infill_pct=quote["infill_pct"],
         quantity=quote["quantity"],
@@ -343,7 +396,6 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
         status=Order.STATUS_NEW,
         billing=quote["billing"],
         weight_g=quote["weight_g"],
-        price_credits=quote["price_credits"],
         price_rub=quote["price_rub"],
         print_minutes=quote["print_minutes"],
         deadline=payload.deadline,
@@ -360,6 +412,8 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
     note = "Заявка создана"
     if spool is not None:
         note += f" · материал заказчика: катушка #{spool.id}, {quote['weight_g']} г"
+    if quote["multicolor"]:
+        note += f" · многоцветная печать, цветов: {len(quote['color_map'])}"
     db.add(OrderEvent(order_id=order.id, status=Order.STATUS_NEW, note=note, created_by=user.id))
     await db.commit()
     return await get_order(db, order.id, user)
@@ -429,16 +483,13 @@ async def update_order_admin(
     status: str | None = None,
     admin_note: str | None = None,
     printer_id: int | None | object = _UNSET,
-    price_credits: int | None = None,
+    price_rub: int | None = None,
 ) -> Order:
     if not actor.is_admin:
         raise OrderError("Недостаточно прав", 403)
 
-    if price_credits is not None:
-        if order.charged:
-            raise OrderError("Заявка уже оплачена — сначала отмените оплату статусом", 409)
-        order.price_credits = max(0, int(price_credits))
-        order.price_rub = int(round(order.price_credits * pricing.credit_rub_rate()))
+    if price_rub is not None:
+        order.price_rub = max(0, int(price_rub))
 
     if printer_id is not _UNSET:
         if printer_id is None:
@@ -456,7 +507,7 @@ async def update_order_admin(
         if status not in Order.STATUSES:
             raise OrderError("Неизвестный статус", 422)
         if status != order.status:
-            await _charge_and_transition(db, actor, order, status)
+            await _transition(db, actor, order, status)
             db.add(
                 OrderEvent(
                     order_id=order.id,
@@ -487,37 +538,9 @@ async def _release_spool(db: AsyncSession, order: Order) -> None:
         await spools_service.release_for_order(db, spool, float(order.weight_g))
 
 
-async def _charge_and_transition(db: AsyncSession, actor: User, order: Order, status: str) -> None:
-    if status == Order.STATUS_ACCEPTED and order.billing in ("credits", "spool") and not order.charged:
-        price = int(order.price_credits)
-        if price > 0:
-            balance = await users_service.balance_credits(db, order.user_id)
-            if balance < price:
-                raise OrderError(
-                    f"Недостаточно кредитов у пользователя: {balance} из {price}. Начислите кредиты или смените оплату.",
-                    409,
-                )
-            await users_service.add_credits(
-                db,
-                order.user_id,
-                -price,
-                f"Оплата заявки {order.number}",
-                order_id=order.id,
-                created_by=actor.id,
-            )
-            order.charged = True
-
+async def _transition(db: AsyncSession, actor: User, order: Order, status: str) -> None:
+    """Сменить статус. Деньги платформа не проводит: оплата идёт напрямую печатнику."""
     if status in (Order.STATUS_CANCELLED, Order.STATUS_REJECTED):
-        if order.charged:
-            await users_service.add_credits(
-                db,
-                order.user_id,
-                int(order.price_credits),
-                f"Возврат по заявке {order.number}",
-                order_id=order.id,
-                created_by=actor.id,
-            )
-            order.charged = False
         await _release_spool(db, order)
 
     order.status = status
@@ -588,7 +611,7 @@ async def accept_order(
     await _ensure_printer_fits(db, order, printer)
 
     order.printer_id = printer.id
-    await _charge_and_transition(db, actor, order, Order.STATUS_ACCEPTED)
+    await _transition(db, actor, order, Order.STATUS_ACCEPTED)
     order.decline_reason = ""
     note = comment.strip()[:2000] or f"Принят печатником на «{printer.name}»"
     if comment.strip():
@@ -602,7 +625,7 @@ async def start_order(db: AsyncSession, actor: User, order: Order) -> Order:
     _ensure_workshop(actor)
     if order.status != Order.STATUS_ACCEPTED:
         raise OrderError("Начать печать можно только для принятой заявки", 409)
-    await _charge_and_transition(db, actor, order, Order.STATUS_PRINTING)
+    await _transition(db, actor, order, Order.STATUS_PRINTING)
     db.add(
         OrderEvent(
             order_id=order.id,
@@ -619,7 +642,7 @@ async def finish_order(db: AsyncSession, actor: User, order: Order, comment: str
     _ensure_workshop(actor)
     if order.status != Order.STATUS_PRINTING:
         raise OrderError("Завершить можно только печатающуюся заявку", 409)
-    await _charge_and_transition(db, actor, order, Order.STATUS_DONE)
+    await _transition(db, actor, order, Order.STATUS_DONE)
     db.add(
         OrderEvent(
             order_id=order.id,
@@ -640,7 +663,7 @@ async def decline_order(
         raise OrderError("Отказаться можно только от новой или принятой заявки", 409)
     if reason not in DECLINE_REASONS:
         raise OrderError("Выберите причину отказа", 422)
-    await _charge_and_transition(db, actor, order, Order.STATUS_REJECTED)
+    await _transition(db, actor, order, Order.STATUS_REJECTED)
     order.decline_reason = reason
     note = f"Отказ печатника: {DECLINE_REASONS[reason]}"
     if comment.strip():
@@ -676,9 +699,6 @@ async def admin_stats(db: AsyncSession) -> dict:
             )
         )
     ).scalar_one()
-    credits_total = (
-        await db.execute(select(func.coalesce(func.sum(CreditTransaction.delta), 0)))
-    ).scalar_one()
 
     return {
         "total": sum(counts.values()),
@@ -688,7 +708,6 @@ async def admin_stats(db: AsyncSession) -> dict:
         "rejected": int(counts.get(Order.STATUS_REJECTED, 0)),
         "users": int(users_count),
         "done_grams_month": round(float(done_grams), 1),
-        "credits_balance_total": int(credits_total),
     }
 
 

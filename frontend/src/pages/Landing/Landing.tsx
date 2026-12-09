@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { materialsApi, modelersApi, printersApi } from '../../api/client'
+import { materialsApi, modelersApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { FALLBACK_CATALOG } from '../../data/materials'
 import { formatNumber, formatRub } from '../../data/labels'
-import type { MaterialsCatalog, Modeler, Printer } from '../../types'
+import type { MaterialsCatalog, Modeler } from '../../types'
 import {
   ArrowRightIcon,
   CheckIcon,
@@ -13,8 +13,8 @@ import {
   CubeIcon,
   FileIcon,
   PrinterIcon,
-  SparklesIcon,
   UploadIcon,
+  UserIcon,
   WeightIcon,
 } from '../../components/ui/icons'
 
@@ -29,12 +29,17 @@ const FEATURED_CODES = ['PLA', 'PETG', 'ABS', 'TPU', 'SILK_PLA', 'PLA_CF', 'PA',
 export function Landing() {
   const { me } = useAuth()
   const [catalog, setCatalog] = useState<MaterialsCatalog>(FALLBACK_CATALOG)
-  const [printers, setPrinters] = useState<Printer[]>([])
+  const [catalogReady, setCatalogReady] = useState(false)
   const [modelers, setModelers] = useState<Modeler[]>([])
 
   useEffect(() => {
-    materialsApi.get().then(setCatalog).catch(() => undefined)
-    printersApi.list().then(setPrinters).catch(() => undefined)
+    materialsApi
+      .get()
+      .then((data) => {
+        setCatalog(data)
+        setCatalogReady(true)
+      })
+      .catch(() => undefined)
     modelersApi.list().then(setModelers).catch(() => undefined)
   }, [])
 
@@ -51,23 +56,20 @@ export function Landing() {
       ).filter((material) => material !== undefined),
     [catalog.materials],
   )
-  const rate = catalog.credit_rub_rate || 2
 
   return (
     <div className="landing l-home">
       <section className="l-hero">
         <div className="l-hero-copy">
-          <span className="hero-badge">
-            <span className="live-dot" /> ННГУ · Радиофизический факультет
-          </span>
+          <span className="hero-badge">ННГУ · Радиофизический факультет</span>
           <h1>
             Печать деталей
             <br />
             <span>без своего принтера</span>
           </h1>
           <p>
-            Загрузите STL, OBJ или 3MF — сервис проверит модель, покажет цену в рублях и кредитах и
-            поставит заказ в очередь мастерской.
+            Загрузите STL, OBJ или 3MF: сервис проверит модель, покажет цену в рублях и поставит
+            заказ в очередь мастерской.
           </p>
           <div className="l-hero-actions">
             <Link to={cta} className="btn btn-primary btn-lg">
@@ -94,7 +96,7 @@ export function Landing() {
         <aside className="l-hero-panel">
           <div className="l-panel-head">
             <strong>От файла до детали</strong>
-            <span>1–2 минуты на заявку</span>
+            <span>заявка занимает несколько минут</span>
           </div>
           <ol className="l-steps">
             <li>
@@ -134,22 +136,20 @@ export function Landing() {
 
       <section className="l-stats">
         <div>
-          <strong>{printers.length || 3}</strong>
-          <span>принтера в мастерской</span>
+          <strong>3</strong>
+          <span>формата файлов: STL, OBJ, 3MF</span>
         </div>
         <div>
-          <strong>
-            {inStock}/{catalog.materials.length}
-          </strong>
+          <strong>{catalogReady ? `${inStock}/${catalog.materials.length}` : 'н/д'}</strong>
           <span>материалов в наличии</span>
         </div>
         <div>
-          <strong>{formatRub(rate)}</strong>
-          <span>стоит 1 кредит</span>
+          <strong>0 ₽</strong>
+          <span>за проверку модели и расчёт</span>
         </div>
         <div>
-          <strong>{me ? `${me.balance_credits} кр.` : '100 кр.'}</strong>
-          <span>{me ? 'на вашем балансе' : 'приветственный бонус'}</span>
+          <strong>напрямую</strong>
+          <span>оплата печатнику после согласования</span>
         </div>
       </section>
 
@@ -157,7 +157,6 @@ export function Landing() {
         <article className="card l-card">
           <div className="l-card-head">
             <div>
-              <span className="eyebrow">Склад</span>
               <h2>Материалы в наличии</h2>
             </div>
             <Link to={cta} className="link-btn">
@@ -167,7 +166,9 @@ export function Landing() {
           <ul className="l-material-list">
             {featuredMaterials.map((material) => (
               <li key={material.code}>
-                <span className={`l-stock-dot stock-${material.stock_status}`} />
+                <span
+                  className={`l-stock-dot${catalogReady ? ` stock-${material.stock_status}` : ''}`}
+                />
                 <div className="l-material-name">
                   <strong>{material.label}</strong>
                   <small>
@@ -176,9 +177,9 @@ export function Landing() {
                 </div>
                 <div className="l-material-right">
                   <span className={`l-stock-badge stock-${material.stock_status}`}>
-                    {STOCK_LABELS[material.stock_status]}
+                    {catalogReady ? STOCK_LABELS[material.stock_status] : 'нет данных'}
                   </span>
-                  <small>{formatNumber(material.stock_g)} г</small>
+                  <small>{catalogReady ? `${formatNumber(material.stock_g)} г` : 'остаток не загружен'}</small>
                 </div>
               </li>
             ))}
@@ -188,7 +189,6 @@ export function Landing() {
         <article className="card l-card">
           <div className="l-card-head">
             <div>
-              <span className="eyebrow">Моделирование</span>
               <h2>Моделисты</h2>
             </div>
             <Link to="/modelers" className="link-btn">
@@ -216,13 +216,13 @@ export function Landing() {
                       {modeler.email ? <a href={`mailto:${modeler.email}`}>Почта</a> : null}
                     </div>
                   </div>
-                  <SparklesIcon size={17} />
+                  <UserIcon size={17} />
                 </li>
               ))}
             </ul>
           ) : (
             <div className="l-empty">
-              <SparklesIcon size={26} />
+              <UserIcon size={26} />
               <strong>Пока нет анкет</strong>
               <p>Моделисты появятся здесь, когда администратор выдаст роль и они заполнят контакты.</p>
               <Link to="/modelers" className="btn btn-soft btn-sm">
@@ -235,7 +235,6 @@ export function Landing() {
         <article className="card l-card">
           <div className="l-card-head">
             <div>
-              <span className="eyebrow">Экономика</span>
               <h2>Как считается цена</h2>
             </div>
             <CoinsIcon size={20} />
@@ -264,8 +263,8 @@ export function Landing() {
                 <CoinsIcon size={17} />
               </span>
               <div>
-                <strong>Кредиты</strong>
-                <small>1 кредит = {formatRub(rate)}, оплата с баланса</small>
+                <strong>Оплата печатнику</strong>
+                <small>Платформа считает цену, а деньги вы передаёте печатнику напрямую</small>
               </div>
             </li>
             <li>
@@ -274,7 +273,7 @@ export function Landing() {
               </span>
               <div>
                 <strong>Своя катушка</strong>
-                <small>Пластик не оплачивается — только работа</small>
+                <small>Пластик не оплачивается, платите только за работу</small>
               </div>
             </li>
           </ul>

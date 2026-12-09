@@ -137,7 +137,7 @@ async def _stock_row(db: AsyncSession, code: str) -> MaterialStock:
 
 
 async def bump_stock(db: AsyncSession, code: str, delta_g: int) -> None:
-    """Изменить остаток без commit — вызывающий управляет транзакцией."""
+    """Изменить остаток без commit, вызывающий управляет транзакцией."""
     if code not in pricing.MATERIALS:
         return
     row = await _stock_row(db, code)

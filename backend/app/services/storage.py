@@ -16,8 +16,10 @@ from fastapi import UploadFile
 from app.config import settings
 
 ALLOWED_EXTENSIONS = {".stl", ".obj", ".3mf"}
-KEY_RE = re.compile(r"^\d{4}/\d{2}/[0-9a-f]{32}\.(stl|obj|3mf)$")
+# Превью моделей — готовые PNG-скриншоты, их отдаёт отдельный endpoint.
+KEY_RE = re.compile(r"^\d{4}/\d{2}/[0-9a-f]{32}\.(stl|obj|3mf|png)$")
 CHUNK_SIZE = 1024 * 1024
+THUMBNAIL_MAX_BYTES = 256 * 1024
 
 
 class StorageError(Exception):
@@ -75,7 +77,7 @@ class LocalStorage:
                     size += len(chunk)
                     if size > settings.max_upload_bytes:
                         raise FileTooLarge(
-                            f"Файл больше {settings.max_upload_mb} МБ — уменьшите модель или напишите администратору"
+                            f"Файл больше {settings.max_upload_mb} МБ. Уменьшите модель или напишите администратору"
                         )
                     digest.update(chunk)
                     handle.write(chunk)
@@ -104,6 +106,24 @@ class LocalStorage:
             tmp_path.unlink(missing_ok=True)
             raise
         return key, len(data), digest
+
+    def save_preview(self, data: bytes) -> str:
+        """Сохранить PNG-превью модели и вернуть его ключ."""
+        if not data:
+            raise EmptyFile("Превью пустое")
+        if len(data) > THUMBNAIL_MAX_BYTES:
+            raise StorageError(f"Превью больше {THUMBNAIL_MAX_BYTES // 1024} КБ")
+        key = self._new_key(".png")
+        target = self.path(key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(target.name + ".part")
+        try:
+            tmp_path.write_bytes(data)
+            tmp_path.replace(target)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return key
 
     def delete(self, key: str) -> None:
         try:

@@ -3,7 +3,7 @@
 from pathlib import Path
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,7 +13,7 @@ from app.modules.files import service
 from app.modules.files.models import FileOut
 from app.modules.files.orm import StoredFile
 from app.modules.users.orm import User
-from app.services.storage import storage
+from app.services.storage import THUMBNAIL_MAX_BYTES, storage
 
 router = APIRouter(prefix="/files", tags=["files"])
 
@@ -67,6 +67,53 @@ async def download_file(
         media_type=service.content_type(record.ext),
         headers={"Content-Disposition": f"inline; filename*=UTF-8''{filename}"},
     )
+
+
+@router.get("/{file_id}/preview")
+async def get_preview(
+    file_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+):
+    record = await service.get_file(db, file_id)
+    if record is None or not service.can_view_preview(record, user):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    if not record.preview_key:
+        raise HTTPException(status_code=404, detail="Превью ещё не сгенерировано")
+
+    path: Path = storage.path(record.preview_key)
+    if not path.exists():
+        raise HTTPException(status_code=410, detail="Превью потеряно в хранилище")
+
+    return FileResponse(
+        path,
+        media_type="image/png",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@router.post("/{file_id}/preview", response_model=FileOut)
+async def upload_preview(
+    file_id: int,
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> FileOut:
+    record: StoredFile | None = await service.get_file(db, file_id)
+    if record is None or (record.user_id != user.id and not user.is_admin):
+        raise HTTPException(status_code=404, detail="Файл не найден")
+
+    declared = request.headers.get("content-length")
+    if declared and declared.isdigit() and int(declared) > THUMBNAIL_MAX_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Превью больше {THUMBNAIL_MAX_BYTES // 1024} КБ",
+        )
+
+    data = await request.body()
+    try:
+        record = await service.save_preview(db, user, record, data)
+    except service.FileError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+    return FileOut.model_validate(record)
 
 
 @router.delete("/{file_id}", status_code=204)

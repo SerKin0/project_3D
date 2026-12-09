@@ -17,7 +17,7 @@ API
      - Назначение
    * - ``GET /auth/config``
      - публично
-     - демо-режим, OAuth, стартовые кредиты, курс.
+     - демо-режим, OAuth.
    * - ``POST /auth/demo``
      - публично
      - демо-вход ``{"role": "student|staff|modeler|printer|admin"}``.
@@ -32,7 +32,7 @@ API
      - проверка подписи Telegram, cookie-сессия.
    * - ``GET /auth/me``
      - вход
-     - текущий пользователь, баланс, роли.
+     - ``{ user, stats }``.
    * - ``POST /auth/logout``
      - вход
      - удалить cookie.
@@ -49,14 +49,10 @@ API
      - Назначение
    * - ``GET /users/me``
      - вход
-     - профиль, ``balance_credits``, ``balance_rub``, ``credit_rub_rate``,
-       статистика.
+     - ``{ user, stats }``.
    * - ``PATCH /users/me``
      - вход
      - имя, контакты, поля моделиста.
-   * - ``GET /users/me/transactions``
-     - вход
-     - история кредитов.
    * - ``GET /modelers``
      - публично
      - активные моделисты с контактами.
@@ -86,7 +82,7 @@ API
      - Назначение
    * - ``POST /files``
      - вход
-     - multipart-загрузка ``file``; до 200 МБ; анализ меша.
+     - multipart-загрузка ``file``; до 200 МБ; анализ меша, палитра 3MF.
    * - ``GET /files/staged``
      - вход
      - неприкреплённые файлы пользователя.
@@ -96,9 +92,40 @@ API
    * - ``GET /files/{id}/content``
      - владелец/админ/печатник
      - содержимое файла.
+   * - ``GET /files/{id}/preview``
+     - владелец/админ/печатник
+     - PNG-превью 140×110 из стартовой позиции модели.
+   * - ``POST /files/{id}/preview``
+     - владелец
+     - сохранить PNG-превью (рисует браузер при загрузке).
    * - ``DELETE /files/{id}``
      - владелец
      - удалить staged-файл.
+
+У многоцветного 3MF ответ содержит ``multicolor: true`` и ``colors``:
+
+.. code-block:: json
+
+   [
+     {
+       "hex": "#d64545",
+       "name": "Красный",
+       "share": 0.5,
+       "triangles": 12,
+       "area_mm2": 600.0,
+       "volume_mm3": 1000.0
+     },
+     {
+       "hex": "#f1f1ec",
+       "name": "Белый",
+       "share": 0.5,
+       "triangles": 12,
+       "area_mm2": 600.0,
+       "volume_mm3": 1000.0
+     }
+   ]
+
+``share``: доля цвета в модели, ``name`` берётся из имени базового материала.
 
 Материалы и склад
 -----------------
@@ -171,7 +198,11 @@ API
      "quantity": 1,
      "postprocessing": [],
      "printer_id": null,
-     "spool_id": null
+     "spool_id": null,
+     "color_map": [
+       {"file_id": 1, "hex": "#d64545", "color": "red"},
+       {"file_id": 1, "hex": "#f1f1ec", "color": "white"}
+     ]
    }
 
 Ответ (сокращённо):
@@ -181,26 +212,28 @@ API
    {
      "weight_g": 20.0,
      "price_rub": 43,
-     "price_credits": 22,
-     "credit_rub_rate": 2.0,
-     "billing": "credits",
-     "amount_due_credits": 22,
-     "amount_due_rub": 44,
-     "balance_credits": 100,
-     "balance_rub": 200,
+     "material_rub": 20.0,
+     "machine_rub": 22.8,
+     "postprocessing_rub": 0,
+     "billing": "manual",
      "own_material": false,
      "warnings": [],
      "breakdown": [
-       {"label": "Материал", "rub": 20.0, "credits": 10},
-       {"label": "Печать и оборудование", "rub": 22.8, "credits": 12},
-       {"label": "Качество печати", "rub": 0, "credits": 0},
-       {"label": "Итого", "rub": 43, "credits": 22}
+       {"label": "Материал", "rub": 20.0},
+       {"label": "Печать и оборудование", "rub": 22.8},
+       {"label": "Качество печати", "rub": 0},
+       {"label": "Итого", "rub": 43}
      ],
      "printer_fits": [
        {"id": 1, "fits": true, "material_ok": true, "reasons": []}
      ],
      "files_count": 2,
-     "can_place": true
+     "can_place": true,
+     "color_map": [
+       {"file_id": 1, "hex": "#d64545", "color": "red"},
+       {"file_id": 1, "hex": "#f1f1ec", "color": "white"}
+     ],
+     "multicolor": true
    }
 
 Катушки
@@ -227,7 +260,7 @@ API
      - очередь катушек.
    * - ``POST /workshop/spools/{id}/accept``
      - печатник/админ
-     - принять; для ``credits`` начислить кредиты и пополнить склад.
+     - принять; для ``exchange`` зафиксировать стоимость к выплате и пополнить склад.
    * - ``POST /workshop/spools/{id}/decline``
      - печатник/админ
      - отклонить с причиной.
@@ -236,12 +269,13 @@ API
 
 .. code-block:: json
 
-   {"material": "PLA", "weight_g": 1000, "mode": "credits", "note": "Bestfilament, чёрный"}
+   {"material": "PLA", "weight_g": 1000, "mode": "exchange", "note": "Bestfilament, чёрный"}
 
 ``mode``:
 
-- ``credits`` — обмен на кредиты, пластик уходит на склад;
-- ``print`` — оставить для своих заказов, граммы учитываются отдельно.
+- ``exchange``: сдать мастерской, стоимость фиксируется к выплате напрямую,
+  пластик уходит на склад;
+- ``print``: оставить для своих заказов, граммы учитываются отдельно.
 
 Мастерская
 ----------
@@ -305,13 +339,10 @@ API
      - статус, принтер, цена, комментарий.
    * - ``GET /admin/users?q=...``
      - админ
-     - пользователи, баланс, число заявок.
+     - пользователи и число заявок.
    * - ``PATCH /admin/users/{id}``
      - админ
      - ``{"roles": [...]}`` и/или ``{"is_active": false}``.
-   * - ``POST /admin/users/{id}/credits``
-     - админ
-     - начислить/списать кредиты.
 
 Пример смены ролей:
 

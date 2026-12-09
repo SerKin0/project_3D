@@ -1,8 +1,8 @@
-"""Пользователи, роли и баланс кредитов."""
+"""Пользователи и роли."""
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, BigInteger, Boolean, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, String, Text, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
@@ -27,7 +27,7 @@ ROLE_LABELS = {
 
 
 def primary_role(roles: list[str] | tuple[str, ...], fallback: str = ROLE_STUDENT) -> str:
-    """Самая «сильная» роль из набора — для бейджа и обратной совместимости."""
+    """Самая «сильная» роль из набора, для бейджа и обратной совместимости."""
     present = set(roles)
     for code in reversed(ROLES):
         if code in present:
@@ -105,26 +105,7 @@ class User(Base):
         return normalize_roles([*(self.roles or []), self.role])
 
 
-class CreditTransaction(Base):
-    __tablename__ = "credit_transactions"
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
-    delta: Mapped[int] = mapped_column(Integer)
-    reason: Mapped[str] = mapped_column(String(255), default="")
-    order_id: Mapped[int | None] = mapped_column(
-        ForeignKey("orders.id", ondelete="SET NULL"), nullable=True
-    )
-    created_by: Mapped[int | None] = mapped_column(
-        ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=utcnow, server_default=func.now()
-    )
-
-
 __all__ = [
-    "CreditTransaction",
     "DEFAULT_ROLES",
     "ROLE_ADMIN",
     "ROLE_LABELS",

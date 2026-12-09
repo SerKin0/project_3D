@@ -17,6 +17,8 @@ class StoredFile(Base):
 
     orig_filename: Mapped[str] = mapped_column(String(255))
     stored_key: Mapped[str] = mapped_column(String(128), unique=True)
+    # Ключ PNG-превью (скриншот модели из стартовой позиции).
+    preview_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     ext: Mapped[str] = mapped_column(String(10))
     size_bytes: Mapped[int] = mapped_column(Integer)
     sha256: Mapped[str] = mapped_column(String(64), default="")
@@ -29,6 +31,8 @@ class StoredFile(Base):
     triangles: Mapped[int | None] = mapped_column(Integer, nullable=True)
     watertight: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     parse_error: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # Палитра 3MF: hex, имя базового материала, доля объёма и площадь.
+    colors: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -37,6 +41,14 @@ class StoredFile(Base):
     @property
     def bbox_size(self) -> list[float] | None:
         return self.bbox if isinstance(self.bbox, list) else None
+
+    @property
+    def has_preview(self) -> bool:
+        return bool(self.preview_key)
+
+    @property
+    def multicolor(self) -> bool:
+        return isinstance(self.colors, list) and len(self.colors) > 1
 
 
 # Импорт только для аннотации типа; SQLAlchemy разрешает строку "Order" сам.

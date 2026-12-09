@@ -80,7 +80,7 @@ async def get_order(order_id: int, user: CurrentUser, db: DbSession) -> OrderDet
 
 @router.get("/{order_id}/archive")
 async def download_archive(order_id: int, user: CurrentUser, db: DbSession):
-    """ZIP с моделями заказа — для печатника, владельца и администратора."""
+    """ZIP с моделями заказа: для печатника, владельца и администратора."""
     try:
         order = await service.get_order(db, order_id, user)
     except service.OrderError as error:
@@ -141,6 +141,23 @@ def _archive_readme(order) -> str:
             )
         else:
             dimensions.append(f"- {file.orig_filename}: габариты не определены")
+
+    color_lines = []
+    for item in getattr(order, "color_map", None) or []:
+        if not isinstance(item, dict):
+            continue
+        file = next((row for row in order.files if row.id == item.get("file_id")), None)
+        if file is None:
+            continue
+        source_name = ""
+        for color in file.colors or []:
+            if isinstance(color, dict) and str(color.get("hex", "")).lower() == item.get("hex"):
+                source_name = str(color.get("name") or "")
+                break
+        label = pricing.color_label(str(item.get("color", "")))
+        suffix = f" ({source_name})" if source_name else ""
+        color_lines.append(f"- {file.orig_filename}: {item.get('hex')} -> {label}{suffix}")
+
     return "\n".join(
         [
             f"Заявка {order.number}: {order.title}",
@@ -148,15 +165,16 @@ def _archive_readme(order) -> str:
             f"Материал: {pricing.material_label(order.material)}, цвет: {pricing.color_label(order.color)}",
             f"Качество: {pricing.quality_label(order.quality)}, заполнение: {order.infill_pct}%, "
             f"количество: {order.quantity}",
-            f"Вес: {order.weight_g or '—'} г, время печати: {order.print_minutes or '—'} мин",
-            f"Стоимость: {order.price_rub} ₽ / {order.price_credits} кр.",
+            f"Вес: {order.weight_g or 'н/д'} г, время печати: {order.print_minutes or 'н/д'} мин",
+            f"Стоимость: {order.price_rub} ₽",
             f"Принтер: {order.printer.name if order.printer else 'не назначен'}",
             f"Дедлайн: {order.deadline or 'не указан'}",
+            *(["", "Цвета модели:", *color_lines] if color_lines else []),
             "",
             "Файлы:",
             *dimensions,
             "",
-            f"Комментарий заказчика: {order.comment or '—'}",
+            f"Комментарий заказчика: {order.comment or 'нет'}",
             "",
             "Сгенерировано сервисом «3D-печать ННГУ».",
         ]

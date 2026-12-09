@@ -11,7 +11,7 @@ from app.modules.users.orm import User, normalize_roles
 
 DEFAULT_PRINTERS = [
     {
-        "name": "Сергей — домашний",
+        "name": "Сергей, домашний",
         "owner_name": "Сергей",
         "build_x": 220,
         "build_y": 220,
@@ -21,7 +21,7 @@ DEFAULT_PRINTERS = [
         "notes": "Домашний принтер, печать по вечерам. Уточняйте сроки.",
     },
     {
-        "name": "Ваня — домашний",
+        "name": "Ваня, домашний",
         "owner_name": "Ваня",
         "build_x": 235,
         "build_y": 235,
@@ -58,10 +58,23 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "price_rub": "INTEGER DEFAULT 0",
         "spool_id": "INTEGER",
         "decline_reason": "VARCHAR(40) DEFAULT ''",
+        "color_map": "JSON",
     },
     "files": {
         "quantity": "INTEGER DEFAULT 1",
+        "preview_key": "VARCHAR(128)",
+        "colors": "JSON",
     },
+    "spools": {
+        "payout_rub": "INTEGER DEFAULT 0",
+    },
+}
+
+# Колонки, которые модели больше не используют. В старых базах они остались
+# NOT NULL без значения по умолчанию, и каждый INSERT падал с not-null violation.
+_LEGACY_COLUMNS: dict[str, tuple[str, ...]] = {
+    "orders": ("price_credits", "charged"),
+    "spools": ("credits_issued",),
 }
 
 
@@ -78,10 +91,23 @@ def _apply_schema_patches(sync_connection) -> None:
             sync_connection.execute(text(f'ALTER TABLE {table} ADD COLUMN {name} {ddl}'))
 
 
+def _drop_legacy_columns(sync_connection) -> None:
+    inspector = inspect(sync_connection)
+    tables = set(inspector.get_table_names())
+    for table, columns in _LEGACY_COLUMNS.items():
+        if table not in tables:
+            continue
+        existing = {column["name"] for column in inspector.get_columns(table)}
+        for name in columns:
+            if name in existing:
+                sync_connection.execute(text(f"ALTER TABLE {table} DROP COLUMN {name}"))
+
+
 async def init_db() -> None:
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
         await conn.run_sync(_apply_schema_patches)
+        await conn.run_sync(_drop_legacy_columns)
 
     async with SessionLocal() as session:
         # Данные из схемы v0.1: заполняем новые JSON-поля.

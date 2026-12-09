@@ -4,7 +4,7 @@ import { formatApiError, modelersApi } from '../../api/client'
 import type { Modeler } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorBanner, Spinner } from '../../components/ui/Feedback'
-import { ArrowRightIcon, SparklesIcon } from '../../components/ui/icons'
+import { CubeIcon } from '../../components/ui/icons'
 
 export function Modelers() {
   const [modelers, setModelers] = useState<Modeler[]>([])
@@ -22,13 +22,11 @@ export function Modelers() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Моделирование"
         title="Моделисты ННГУ"
-        subtitle="Нужна деталь, которой ещё нет в файле? Напишите моделисту напрямую — контакты берутся из аккаунта."
+        subtitle="Нужна деталь, которой ещё нет в файле? Напишите моделисту напрямую: контакты берутся из аккаунта."
         actions={
           <Link to="/profile" className="btn btn-ghost btn-sm">
             Заполнить свой профиль
-            <ArrowRightIcon size={16} />
           </Link>
         }
       />
@@ -39,7 +37,7 @@ export function Modelers() {
         <Spinner label="Загружаем моделистов…" />
       ) : modelers.length === 0 ? (
         <EmptyState
-          icon={<SparklesIcon size={22} />}
+          icon={<CubeIcon size={22} />}
           title="Пока нет анкет моделистов"
           text="Администратор выдаёт роль «3D-моделист», после чего контакты из профиля появляются на этой странице."
         />
@@ -68,7 +66,7 @@ export function Modelers() {
               ) : null}
 
               <p className="modeler-bio">
-                {modeler.bio || 'Моделирование по чертежам, эскизам и референсам.'}
+                {modeler.bio || 'Описание не заполнено.'}
               </p>
 
               <div className="modeler-contacts">

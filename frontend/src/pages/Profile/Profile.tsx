@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { formatApiError, materialsApi, spoolsApi, usersApi } from '../../api/client'
 import { useAuth, initials } from '../../context/AuthContext'
 import {
@@ -14,14 +14,14 @@ import {
   SPOOL_STATUS_LABELS,
 } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
-import type { MaterialsCatalog, Spool, SpoolMode, Transaction } from '../../types'
+import type { MaterialsCatalog, Spool, SpoolMode } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
-import { EmptyState, ErrorBanner, Spinner } from '../../components/ui/Feedback'
+import { EmptyState, ErrorBanner } from '../../components/ui/Feedback'
 import { useToast } from '../../components/ui/Toast'
 import {
   CheckIcon,
-  CoinsIcon,
   InfoIcon,
+  LogoutIcon,
   PrinterIcon,
   ShieldIcon,
   UserIcon,
@@ -31,13 +31,11 @@ import {
 } from '../../components/ui/icons'
 
 export function Profile() {
-  const { me, refresh } = useAuth()
+  const { me, refresh, logout } = useAuth()
+  const navigate = useNavigate()
   const { push } = useToast()
-  const [transactions, setTransactions] = useState<Transaction[]>([])
   const [spools, setSpools] = useState<Spool[]>([])
   const [catalog, setCatalog] = useState<MaterialsCatalog>(FALLBACK_CATALOG)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
 
   const [name, setName] = useState(me?.user.full_name ?? '')
   const [contactEmail, setContactEmail] = useState(me?.user.contact_email ?? me?.user.email ?? '')
@@ -50,15 +48,16 @@ export function Profile() {
   const [spoolMaterial, setSpoolMaterial] = useState('PLA')
   const [spoolWeight, setSpoolWeight] = useState('1000')
   const [spoolPrice, setSpoolPrice] = useState('1000')
-  const [spoolMode, setSpoolMode] = useState<SpoolMode>('credits')
+  const [spoolMode, setSpoolMode] = useState<SpoolMode>('exchange')
   const [spoolNote, setSpoolNote] = useState('')
   const [spoolBusy, setSpoolBusy] = useState(false)
   const [spoolBusyId, setSpoolBusyId] = useState<number | null>(null)
+  const [logoutOpen, setLogoutOpen] = useState(false)
+  const [loggingOut, setLoggingOut] = useState(false)
 
   const roles = me?.user.roles ?? []
   const isModeler = roles.includes('modeler') || me?.user.role === 'modeler'
   const canWorkshop = roles.includes('printer') || roles.includes('admin') || me?.user.role === 'printer'
-  const rate = me?.credit_rub_rate ?? catalog.credit_rub_rate
 
   useEffect(() => {
     setName(me?.user.full_name ?? '')
@@ -70,11 +69,6 @@ export function Profile() {
   }, [me?.user])
 
   useEffect(() => {
-    usersApi
-      .transactions()
-      .then(setTransactions)
-      .catch((failure) => setError(formatApiError(failure)))
-      .finally(() => setLoading(false))
     spoolsApi
       .mine()
       .then(setSpools)
@@ -94,13 +88,11 @@ export function Profile() {
     if (material) setSpoolPrice(String(material.price_per_kg_rub))
   }, [spoolMaterial, catalog.materials])
 
-  const converter = useMemo(() => {
+  const converterRub = useMemo(() => {
     const weight = Number(spoolWeight) || 0
     const pricePerKg = Number(spoolPrice) || 0
-    const rub = (weight / 1000) * pricePerKg
-    const credits = rub > 0 ? Math.max(1, Math.ceil(rub / rate)) : 0
-    return { rub, credits }
-  }, [spoolWeight, spoolPrice, rate])
+    return (weight / 1000) * pricePerKg
+  }, [spoolWeight, spoolPrice])
 
   if (!me) {
     return (
@@ -130,6 +122,17 @@ export function Profile() {
       push(formatApiError(failure), 'error')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    setLoggingOut(true)
+    try {
+      await logout()
+      push('Вы вышли из аккаунта', 'info')
+      navigate('/login')
+    } finally {
+      setLoggingOut(false)
     }
   }
 
@@ -172,11 +175,11 @@ export function Profile() {
     }
   }
 
-  return (    <div className="page">
+  return (
+    <div className="page">
       <PageHeader
-        eyebrow="Личный кабинет"
-        title="Профиль и баланс"
-        subtitle="Роли, контакты, кредиты и катушки. Всё, что влияет на заказ и связь с мастерской."
+        title="Профиль"
+        subtitle="Роли, контакты и катушки. Всё, что влияет на заказ и связь с мастерской."
         actions={
           <span className="role-stack">
             {roles.map((role) => (
@@ -188,8 +191,6 @@ export function Profile() {
           </span>
         }
       />
-
-      {error ? <ErrorBanner message={error} /> : null}
 
       <div className="profile-grid">
         <div className="profile-main">
@@ -211,14 +212,6 @@ export function Profile() {
               <div>
                 <strong>{me.stats.orders_active}</strong>
                 <span>в работе</span>
-              </div>
-              <div>
-                <strong>{me.balance_credits}</strong>
-                <span>кредитов</span>
-              </div>
-              <div>
-                <strong>{formatRub(me.balance_rub)}</strong>
-                <span>на балансе</span>
               </div>
             </div>
 
@@ -316,8 +309,8 @@ export function Profile() {
               <div>
                 <h2>Мои катушки</h2>
                 <p>
-                  Передайте катушку мастерской: обменяйте на кредиты по цене за килограмм или оставьте
-                  для своих заказов — тогда пластик не войдёт в стоимость.
+                  Передайте катушку мастерской: сдайте её по цене за килограмм или оставьте для
+                  своих заказов, тогда пластик не войдёт в стоимость.
                 </p>
               </div>
               <WeightIcon size={22} />
@@ -366,7 +359,7 @@ export function Profile() {
                   value={spoolMode}
                   onChange={(event) => setSpoolMode(event.target.value as SpoolMode)}
                 >
-                  <option value="credits">Обменять на кредиты</option>
+                  <option value="exchange">Сдать мастерской</option>
                   <option value="print">Оставить для своих заказов</option>
                 </select>
               </label>
@@ -391,9 +384,7 @@ export function Profile() {
               </div>
               <div className="spool-converter-result">
                 <span>Стоимость</span>
-                <b>{formatRub(converter.rub)}</b>
-                <span>Кредиты</span>
-                <b>{converter.credits} кр.</b>
+                <b>{formatRub(converterRub)}</b>
               </div>
               <button
                 type="button"
@@ -419,15 +410,14 @@ export function Profile() {
                     <span className="spool-material">{spool.material}</span>
                     <div className="spool-copy">
                       <strong>
-                        {formatWeight(spool.weight_g)} · {formatRub(spool.value_rub)} ·{' '}
-                        {spool.value_credits} кр.
+                        {formatWeight(spool.weight_g)} · {formatRub(spool.value_rub)}
                       </strong>
                       <span>
                         {SPOOL_MODE_LABELS[spool.mode]} · {SPOOL_STATUS_LABELS[spool.status]}
                         {spool.mode === 'print' && spool.status === 'accepted'
                           ? ` · осталось ${formatWeight(spool.remaining_g)}`
                           : ''}
-                        {spool.credits_issued ? ` · начислено ${spool.credits_issued} кр.` : ''}
+                        {spool.payout_rub ? ` · к выплате ${formatRub(spool.payout_rub)}` : ''}
                       </span>
                       {spool.note ? <em>{spool.note}</em> : null}
                     </div>
@@ -447,70 +437,9 @@ export function Profile() {
               </ul>
             )}
           </section>
-
-          <section className="card transactions-card">
-            <div className="section-head">
-              <div>
-                <h2>История начислений</h2>
-                <p>Бонусы, обмен катушек, оплата заявок и корректировки администратора.</p>
-              </div>
-            </div>
-
-            {loading ? (
-              <Spinner label="Загружаем историю…" />
-            ) : transactions.length === 0 ? (
-              <EmptyState
-                icon={<CoinsIcon size={22} />}
-                title="Операций пока нет"
-                text="Приветственный бонус и оплата заявок появятся здесь."
-              />
-            ) : (
-              <ul className="transaction-list">
-                {transactions.map((item) => (
-                  <li key={item.id}>
-                    <span className={`tx-delta${item.delta > 0 ? ' is-plus' : ' is-minus'}`}>
-                      {item.delta > 0 ? '+' : ''}
-                      {item.delta} кр.
-                    </span>
-                    <div className="tx-copy">
-                      <strong>{item.reason || 'Операция'}</strong>
-                      <span>
-                        {formatDate(item.created_at, true)}
-                        {item.order_id ? (
-                          <>
-                            {' · '}
-                            <Link to={`/orders/${item.order_id}`}>
-                              заявка 3D-{String(item.order_id).padStart(4, '0')}
-                            </Link>
-                          </>
-                        ) : null}
-                      </span>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
         </div>
 
         <aside className="profile-side">
-          <section className="card balance-card">
-            <div className="balance-card-head">
-              <span className="balance-icon">
-                <CoinsIcon size={20} />
-              </span>
-              <div>
-                <span className="eyebrow">Баланс</span>
-                <h2>{me.balance_credits} кредитов</h2>
-              </div>
-            </div>
-            <div className="balance-rub">{formatRub(me.balance_rub)}</div>
-            <p className="hint">
-              Один кредит = {formatRub(rate)}. Цена печати считается в рублях и переводится в кредиты;
-              пополнить баланс может администратор.
-            </p>
-          </section>
-
           <section className="card currency-card">
             <h2>
               <InfoIcon size={18} /> Как устроена оплата
@@ -524,8 +453,8 @@ export function Profile() {
               ))}
             </ul>
             <p className="hint">
-              Пластик — не валюта. Цена материала берётся со склада, работа считается по времени
-              печати, всё вместе переводится в кредиты по курсу {formatRub(rate)}.
+              Цена заказа складывается из пластика и времени печати. Оплата идёт напрямую
+              печатнику после согласования заявки, платформа деньги не принимает.
             </p>
           </section>
 
@@ -555,7 +484,7 @@ export function Profile() {
               <ShieldIcon size={20} />
               <div>
                 <strong>Админка</strong>
-                <span>Очередь, роли, склад, кредиты</span>
+                <span>Очередь, роли, склад, принтеры</span>
               </div>
               <span aria-hidden="true">→</span>
             </Link>
@@ -564,7 +493,7 @@ export function Profile() {
               <UserIcon size={20} />
               <div>
                 <strong>Нужна новая роль?</strong>
-                <span>Напишите администратору кафедры — он включит сотрудника, моделиста или печатника.</span>
+                <span>Напишите администратору кафедры, он включит сотрудника, моделиста или печатника.</span>
               </div>
             </div>
           )}
@@ -576,6 +505,45 @@ export function Profile() {
               <span>{rolesLabel(roles, me.user.role)}</span>
             </div>
           </div>
+
+          <section className="card logout-card">
+            <h2>
+              <LogoutIcon size={18} /> Выход из аккаунта
+            </h2>
+            <p>Заявки, катушки и контакты сохранятся. На этом устройстве придётся войти заново.</p>
+            {logoutOpen ? (
+              <div className="logout-confirm">
+                <strong>Точно выйти?</strong>
+                <div className="logout-actions">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLogoutOpen(false)}
+                    disabled={loggingOut}
+                  >
+                    Отмена
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => void handleLogout()}
+                    disabled={loggingOut}
+                  >
+                    {loggingOut ? <span className="spinner spinner-sm" /> : <LogoutIcon size={15} />}
+                    Выйти
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm btn-block"
+                onClick={() => setLogoutOpen(true)}
+              >
+                <LogoutIcon size={16} /> Выйти из аккаунта
+              </button>
+            )}
+          </section>
         </aside>
       </div>
     </div>

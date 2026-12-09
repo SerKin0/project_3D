@@ -7,6 +7,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-print3d}
       POSTGRES_USER: ${POSTGRES_USER:-print3d}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-print3d}
+    # Только localhost: подключение pgAdmin с этой же машины.
+    # 5433 по умолчанию, чтобы не конфликтовать с локальным PostgreSQL.
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:

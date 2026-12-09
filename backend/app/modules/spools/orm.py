@@ -14,13 +14,13 @@ def utcnow() -> datetime:
 
 
 class Spool(Base):
-    """Катушка: либо обмен на кредиты, либо материал для своих заказов."""
+    """Катушка: либо передача мастерской за деньги, либо материал для заказов."""
 
     __tablename__ = "spools"
 
-    MODE_CREDITS = "credits"
+    MODE_EXCHANGE = "exchange"
     MODE_PRINT = "print"
-    MODES = (MODE_CREDITS, MODE_PRINT)
+    MODES = (MODE_EXCHANGE, MODE_PRINT)
 
     STATUS_OFFERED = "offered"
     STATUS_ACCEPTED = "accepted"
@@ -34,9 +34,9 @@ class Spool(Base):
     weight_g: Mapped[int] = mapped_column(Integer, default=1000)
     remaining_g: Mapped[float] = mapped_column(Float, default=0.0)
     price_per_kg_rub: Mapped[float] = mapped_column(Float, default=1000.0)
-    mode: Mapped[str] = mapped_column(String(20), default=MODE_CREDITS)
+    mode: Mapped[str] = mapped_column(String(20), default=MODE_EXCHANGE)
     status: Mapped[str] = mapped_column(String(20), default=STATUS_OFFERED, index=True)
-    credits_issued: Mapped[int] = mapped_column(Integer, default=0)
+    payout_rub: Mapped[int] = mapped_column(Integer, default=0)
     note: Mapped[str] = mapped_column(Text, default="")
     created_by: Mapped[int | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -51,9 +51,3 @@ class Spool(Base):
     @property
     def value_rub(self) -> float:
         return round(self.weight_g / 1000.0 * float(self.price_per_kg_rub), 2)
-
-    @property
-    def value_credits(self) -> int:
-        from app.services.pricing import rub_to_credits
-
-        return rub_to_credits(self.value_rub)

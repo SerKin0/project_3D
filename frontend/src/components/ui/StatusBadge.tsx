@@ -20,9 +20,8 @@ export function StatusBadge({ status, small = false }: { status: string; small?:
 
 export function BillingBadge({ billing }: { billing: string }) {
   const map: Record<string, { label: string; tone: string }> = {
-    credits: { label: 'Кредиты', tone: 'credits' },
     spool: { label: 'Своя катушка', tone: 'spool' },
-    manual: { label: 'По согласованию', tone: 'manual' },
+    manual: { label: 'Оплата печатнику', tone: 'manual' },
   }
   const meta = map[billing] ?? map.manual
   return <span className={`badge badge-${meta.tone}`}>{meta.label}</span>

@@ -72,9 +72,8 @@ export function Orders() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Заявки"
         title={scope === 'all' ? 'Все заявки' : 'Мои заявки'}
-        subtitle="Статус, расчёт и файлы — в одном месте. Обновляется без перезагрузки страницы."
+        subtitle="Статус, расчёт и файлы в одном месте. Обновляется без перезагрузки страницы."
         actions={
           <>
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => void load()} disabled={loading}>
@@ -137,7 +136,7 @@ export function Orders() {
           title={filter === 'all' ? 'Заявок пока нет' : 'В этой группе пусто'}
           text={
             filter === 'all'
-              ? 'Загрузите модель — расчёт и оформление займут меньше минуты.'
+              ? 'Загрузите модель: расчёт появится сразу после загрузки.'
               : 'Переключите фильтр или создайте новую заявку.'
           }
           action={
@@ -157,6 +156,7 @@ export function Orders() {
               <h3>{order.title}</h3>
               <div className="order-card-tags">
                 <span>{materialLabel(order.material)}</span>
+                {order.multicolor ? <span>многоцветная</span> : null}
                 <span>{order.quality === 'fine' ? 'точный' : order.quality === 'draft' ? 'черновой' : 'стандарт'}</span>
                 {order.quantity > 1 ? <span>{order.quantity} шт</span> : null}
               </div>
@@ -167,11 +167,7 @@ export function Orders() {
               </div>
               <div className="order-card-foot">
                 <span className={`order-billing billing-${order.billing}`}>
-                  {order.billing === 'spool'
-                    ? 'своя катушка'
-                    : order.billing === 'credits'
-                      ? `${formatRub(order.price_rub)} · ${order.price_credits} кр.`
-                      : 'по согласованию'}
+                  {order.billing === 'spool' ? 'своя катушка' : formatRub(order.price_rub)}
                 </span>
                 {scope === 'all' ? <span className="order-owner">{order.user.full_name}</span> : null}
               </div>

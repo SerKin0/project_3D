@@ -8,11 +8,9 @@ import {
   PlusIcon,
   ShieldIcon,
   UserIcon,
-  CoinsIcon,
   ArrowRightIcon,
   PaintIcon,
   PrinterIcon,
-  SparklesIcon,
 } from '../ui/icons'
 
 export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -63,12 +61,12 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
           </>
         ) : null}
         <NavLink to="/modelers" className={linkClass} onClick={onClose}>
-          <SparklesIcon size={19} />
+          <UserIcon size={19} />
           <span>Моделисты</span>
         </NavLink>
         <NavLink to="/profile" className={linkClass} onClick={onClose}>
           <UserIcon size={19} />
-          <span>Профиль и баланс</span>
+          <span>Профиль</span>
         </NavLink>
         {me?.user.role === 'admin' || roles.includes('admin') ? (
           <NavLink to="/admin" className={linkClass} onClick={onClose}>
@@ -94,16 +92,6 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
               <small>{rolesLabel(roles, me.user.role)}</small>
             </span>
             <ArrowRightIcon size={16} />
-          </div>
-          <div className="wallet-line wallet-credits">
-            <span>
-              <CoinsIcon size={15} /> Кредиты
-            </span>
-            <b>{me.balance_credits} кр.</b>
-          </div>
-          <div className="wallet-line">
-            <span>В рублях</span>
-            <b>{me.balance_rub} ₽</b>
           </div>
         </Link>
       ) : (

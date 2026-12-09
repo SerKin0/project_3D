@@ -1,4 +1,4 @@
-"""Пользователи: создание, роли, баланс кредитов и профиль."""
+"""Пользователи: создание, роли и профиль."""
 
 from typing import Any
 
@@ -13,14 +13,10 @@ from app.modules.users.orm import (
     ROLES,
     ROLE_STAFF,
     ROLE_STUDENT,
-    CreditTransaction,
     User,
     normalize_roles,
     primary_role,
 )
-
-STAFF_BONUS_REASON = "Стартовый баланс сотрудника"
-WELCOME_REASON = "Приветственный бонус"
 
 
 class UserError(Exception):
@@ -32,52 +28,6 @@ class UserError(Exception):
 
 async def _count_users(db: AsyncSession) -> int:
     return int((await db.execute(select(func.count()).select_from(User))).scalar_one())
-
-
-async def add_credits(
-    db: AsyncSession,
-    user_id: int,
-    delta: int,
-    reason: str,
-    *,
-    order_id: int | None = None,
-    created_by: int | None = None,
-) -> None:
-    db.add(
-        CreditTransaction(
-            user_id=user_id,
-            delta=delta,
-            reason=reason[:250],
-            order_id=order_id,
-            created_by=created_by,
-        )
-    )
-
-
-async def ensure_staff_bonus(db: AsyncSession, user: User) -> bool:
-    """Один раз начислить сотруднику стартовый баланс вместо граммовой квоты."""
-    if not user.is_staff or settings.staff_welcome_credits <= 0:
-        return False
-    exists = (
-        await db.execute(
-            select(func.count())
-            .select_from(CreditTransaction)
-            .where(
-                CreditTransaction.user_id == user.id,
-                CreditTransaction.reason == STAFF_BONUS_REASON,
-            )
-        )
-    ).scalar_one()
-    if exists:
-        return False
-    await add_credits(
-        db,
-        user.id,
-        settings.staff_welcome_credits,
-        STAFF_BONUS_REASON,
-        created_by=user.id,
-    )
-    return True
 
 
 async def get_or_create_user(
@@ -120,10 +70,6 @@ async def get_or_create_user(
         db.add(user)
         await db.flush()
         created = True
-        if settings.welcome_credits > 0:
-            await add_credits(db, user.id, settings.welcome_credits, WELCOME_REASON, created_by=user.id)
-        if is_admin:
-            await ensure_staff_bonus(db, user)
 
     if google_sub:
         user.google_sub = google_sub
@@ -139,7 +85,6 @@ async def get_or_create_user(
         roles = normalize_roles([*(user.roles or []), ROLE_ADMIN])
         user.roles = roles
         user.role = primary_role(roles)
-        await ensure_staff_bonus(db, user)
     if full_name and not user.full_name:
         user.full_name = full_name.strip()[:255]
     if avatar_url and not user.avatar_url:
@@ -153,27 +98,6 @@ async def get_or_create_user(
 
 async def get_user(db: AsyncSession, user_id: int) -> User | None:
     return await db.get(User, user_id)
-
-
-async def balance_credits(db: AsyncSession, user_id: int) -> int:
-    total = (
-        await db.execute(
-            select(func.coalesce(func.sum(CreditTransaction.delta), 0)).where(
-                CreditTransaction.user_id == user_id
-            )
-        )
-    ).scalar_one()
-    return int(total)
-
-
-async def transactions(db: AsyncSession, user_id: int, limit: int = 50) -> list[CreditTransaction]:
-    stmt = (
-        select(CreditTransaction)
-        .where(CreditTransaction.user_id == user_id)
-        .order_by(CreditTransaction.id.desc())
-        .limit(min(limit, 200))
-    )
-    return list((await db.execute(stmt)).scalars().all())
 
 
 def _clean_telegram(value: str) -> str:
@@ -221,20 +145,6 @@ async def update_profile(
     return user
 
 
-async def grant_credits(
-    db: AsyncSession, actor: User, target: User, delta: int, reason: str
-) -> int:
-    if delta == 0:
-        raise UserError("Сумма должна быть не равна нулю")
-    if abs(delta) > 100_000:
-        raise UserError("Слишком большая сумма")
-    await add_credits(
-        db, target.id, delta, reason or "Корректировка администратором", created_by=actor.id
-    )
-    await db.commit()
-    return await balance_credits(db, target.id)
-
-
 async def set_roles(db: AsyncSession, actor: User, target: User, roles: list[str]) -> User:
     unknown = [role for role in roles if role not in ROLES]
     if unknown:
@@ -244,7 +154,6 @@ async def set_roles(db: AsyncSession, actor: User, target: User, roles: list[str
         raise UserError("Нельзя снять роль администратора с самого себя")
     target.roles = cleaned
     target.role = primary_role(cleaned)
-    await ensure_staff_bonus(db, target)
     await db.commit()
     await db.refresh(target)
     return target
@@ -277,15 +186,6 @@ async def list_users_admin(db: AsyncSession, query: str = "") -> list[dict[str, 
         )
     users = list((await db.execute(stmt)).scalars().all())
 
-    balances = dict(
-        (
-            await db.execute(
-                select(CreditTransaction.user_id, func.coalesce(func.sum(CreditTransaction.delta), 0)).group_by(
-                    CreditTransaction.user_id
-                )
-            )
-        ).all()
-    )
     order_counts = dict(
         (await db.execute(select(Order.user_id, func.count(Order.id)).group_by(Order.user_id))).all()
     )
@@ -293,7 +193,6 @@ async def list_users_admin(db: AsyncSession, query: str = "") -> list[dict[str, 
     return [
         {
             "user": user,
-            "balance_credits": int(balances.get(user.id, 0)),
             "orders_count": int(order_counts.get(user.id, 0)),
         }
         for user in users
@@ -341,26 +240,20 @@ async def list_modelers(db: AsyncSession) -> list[dict[str, Any]]:
 
 
 __all__ = [
-    "STAFF_BONUS_REASON",
     "UserError",
     "ROLES",
     "ROLE_ADMIN",
     "ROLE_MODELER",
     "ROLE_STAFF",
     "ROLE_STUDENT",
-    "add_credits",
-    "balance_credits",
-    "ensure_staff_bonus",
     "get_or_create_user",
     "get_user",
-    "grant_credits",
     "list_modelers",
     "list_users_admin",
     "modeler_payload",
     "set_active",
     "set_role",
     "set_roles",
-    "transactions",
     "update_profile",
     "user_stats",
 ]

@@ -35,15 +35,9 @@ class Settings(BaseSettings):
 
     demo_mode: bool = True
 
-    # Экономика: кредиты — единственная внутренняя валюта.
-    # 1 кредит = credit_rub_rate рублей; цены считаются от рублей.
-    credit_rub_rate: float = 2.0
+    # Экономика: внутренняя валюта — рубль.
     machine_hour_rub: float = 15.0
     min_price_rub: float = 20.0
-
-    welcome_credits: int = 100
-    # Стартовый баланс сотрудника вместо прежней «200 г бесплатно».
-    staff_welcome_credits: int = 1500
 
     google_client_id: str | None = None
     google_client_secret: str | None = None

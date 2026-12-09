@@ -21,7 +21,6 @@ import type {
   Role,
   Spool,
   SpoolInput,
-  Transaction,
 } from '../types'
 
 export const API_BASE = import.meta.env.VITE_API_BASE ?? '/api'
@@ -79,6 +78,8 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 export const authApi = {
   config: () => api<AuthConfig>('/auth/config'),
   me: () => api<Me>('/auth/me'),
+  login: (email: string, password: string) =>
+    api<Me>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   demo: (role: Role) => api<Me>('/auth/demo', { method: 'POST', body: JSON.stringify({ role }) }),
   logout: () => api<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   googleStartUrl: () => `${API_BASE}/auth/google/start`,
@@ -95,7 +96,6 @@ export const usersApi = {
     modeler_specialties?: string[] | null
     portfolio_url?: string | null
   }) => api<Me>('/users/me', { method: 'PATCH', body: JSON.stringify(payload) }),
-  transactions: () => api<Transaction[]>('/users/me/transactions'),
 }
 
 export const modelersApi = {
@@ -127,6 +127,13 @@ export const filesApi = {
   staged: () => api<ModelFile[]>('/files/staged'),
   remove: (id: number) => api<void>(`/files/${id}`, { method: 'DELETE' }),
   contentUrl: (id: number) => `${API_BASE}/files/${id}/content`,
+  previewUrl: (id: number) => `${API_BASE}/files/${id}/preview`,
+  uploadPreview: (id: number, png: Blob) =>
+    api<ModelFile>(`/files/${id}/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/png' },
+      body: png,
+    }),
   upload: (file: File, onProgress?: (percent: number) => void) =>
     new Promise<ModelFile>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
@@ -233,17 +240,12 @@ export const adminApi = {
       status: OrderStatus
       admin_note: string
       printer_id: number | null
-      price_credits: number
+      price_rub: number
     }>,
   ) => api<OrderDetail>(`/admin/orders/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   users: (q = '') => api<{ items: AdminUser[] }>(`/admin/users?q=${encodeURIComponent(q)}`),
   updateUser: (id: number, patch: { roles?: Role[]; is_active?: boolean }) =>
     api<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
-  grantCredits: (id: number, delta: number, reason: string) =>
-    api<{ user_id: number; balance_credits: number }>(`/admin/users/${id}/credits`, {
-      method: 'POST',
-      body: JSON.stringify({ delta, reason }),
-    }),
   createPrinter: (payload: PrinterInput) =>
     api<Printer>('/admin/printers', { method: 'POST', body: JSON.stringify(payload) }),
   updatePrinter: (id: number, payload: Partial<PrinterInput>) =>

@@ -124,7 +124,9 @@ def create_app() -> FastAPI:
     async def validation_error_handler(request: Request, error: RequestValidationError):
         first = error.errors()[0] if error.errors() else {}
         location = ".".join(str(part) for part in first.get("loc", []) if part != "body")
-        message = first.get("msg", "Некорректные данные")
+        message = str(first.get("msg", "Некорректные данные"))
+        # Pydantic добавляет этот префикс к сообщениям field_validator.
+        message = message.removeprefix("Value error, ")
         detail = f"{location}: {message}" if location else message
         return JSONResponse(status_code=422, content={"detail": detail})
 

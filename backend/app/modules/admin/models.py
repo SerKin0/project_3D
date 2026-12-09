@@ -14,7 +14,6 @@ class AdminStatsOut(BaseModel):
     rejected: int
     users: int
     done_grams_month: float
-    credits_balance_total: int
     recent: list[OrderOut] = Field(default_factory=list)
 
 
@@ -29,8 +28,3 @@ class AdminUsersOut(BaseModel):
 class AdminUserUpdateIn(BaseModel):
     roles: list[RoleName] | None = None
     is_active: bool | None = None
-
-
-class CreditsResultOut(BaseModel):
-    user_id: int
-    balance_credits: int

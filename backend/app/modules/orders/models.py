@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.modules.files.models import FileOut
 from app.modules.printers.models import PrinterOut
@@ -11,7 +11,19 @@ from app.modules.spools.models import SpoolOut
 from app.modules.users.models import UserShort
 
 OrderStatus = Literal["new", "accepted", "printing", "done", "rejected", "cancelled"]
-Billing = Literal["credits", "spool", "manual"]
+Billing = Literal["spool", "manual"]
+
+
+class ColorMapIn(BaseModel):
+    file_id: int
+    hex: str = Field(..., min_length=4, max_length=9)
+    color: str = Field(..., max_length=20)
+
+
+class ColorMapOut(BaseModel):
+    file_id: int
+    hex: str
+    color: str
 
 
 class OrderDraftIn(BaseModel):
@@ -27,6 +39,8 @@ class OrderDraftIn(BaseModel):
     postprocessing: list[str] = Field(default_factory=list, max_length=10)
     printer_id: int | None = None
     spool_id: int | None = None
+    # Цвета многоцветного 3MF, уже сопоставленные с пластиком мастерской.
+    color_map: list[ColorMapIn] = Field(default_factory=list, max_length=64)
 
 
 class QuoteIn(OrderDraftIn):
@@ -36,7 +50,6 @@ class QuoteIn(OrderDraftIn):
 class BreakdownItemOut(BaseModel):
     label: str
     rub: float = 0
-    credits: float = 0
 
 
 class PrinterFitOut(BaseModel):
@@ -48,18 +61,12 @@ class PrinterFitOut(BaseModel):
 
 class QuoteOut(BaseModel):
     weight_g: float | None = None
-    price_credits: int = 0
     price_rub: int = 0
     material_rub: float = 0
     machine_rub: float = 0
     postprocessing_rub: float = 0
-    credit_rub_rate: float = 2.0
     print_minutes: int | None = None
     billing: Billing = "manual"
-    amount_due_credits: int = 0
-    amount_due_rub: int = 0
-    balance_credits: int = 0
-    balance_rub: float = 0
     own_material: bool = False
     spool_id: int | None = None
     warnings: list[str] = Field(default_factory=list)
@@ -67,6 +74,8 @@ class QuoteOut(BaseModel):
     printer_fits: list[PrinterFitOut] = Field(default_factory=list)
     files_count: int = 0
     can_place: bool = False
+    color_map: list[ColorMapOut] = Field(default_factory=list)
+    multicolor: bool = False
 
 
 class OrderCreateIn(OrderDraftIn):
@@ -100,18 +109,23 @@ class OrderOut(BaseModel):
     quantity: int
     postprocessing: list[str]
     billing: str
-    charged: bool
     weight_g: float | None = None
-    price_credits: int
     price_rub: int
     print_minutes: int | None = None
     deadline: date | None = None
     spool_id: int | None = None
     decline_reason: str = ""
+    color_map: list[ColorMapOut] = Field(default_factory=list)
+    multicolor: bool = False
     created_at: datetime
     updated_at: datetime
     user: UserShort
     files: list[FileOut] = Field(default_factory=list)
+
+    @field_validator("color_map", mode="before")
+    @classmethod
+    def _no_colors_as_empty(cls, value):
+        return value if isinstance(value, list) else []
 
 
 class OrderDetailOut(OrderOut):
@@ -126,7 +140,7 @@ class AdminOrderUpdateIn(BaseModel):
     status: OrderStatus | None = None
     admin_note: str | None = Field(None, max_length=2000)
     printer_id: int | None = None
-    price_credits: int | None = Field(None, ge=0, le=100000)
+    price_rub: int | None = Field(None, ge=0, le=100000)
 
 
 class OrderStatsOut(BaseModel):
@@ -137,4 +151,3 @@ class OrderStatsOut(BaseModel):
     rejected: int
     users: int
     done_grams_month: float
-    credits_balance_total: int

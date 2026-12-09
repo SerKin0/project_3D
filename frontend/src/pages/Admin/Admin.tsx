@@ -159,8 +159,8 @@ export function Admin() {
     try {
       await workshopApi.acceptSpool(spool.id)
       push(
-        spool.mode === 'credits'
-          ? `Принято: начислено ${spool.value_credits} кр., пластик на склад`
+        spool.mode === 'exchange'
+          ? `Принято: ${formatRub(spool.value_rub)} к выплате напрямую, пластик на склад`
           : 'Катушка принята для заказов клиента',
         'success',
       )
@@ -219,7 +219,6 @@ export function Admin() {
   return (
     <div className="page admin-page">
       <PageHeader
-        eyebrow="Админка"
         title="Операции и привилегии"
         subtitle="Очередь, роли, склад материалов, катушки и парк принтеров."
         actions={
@@ -299,25 +298,25 @@ export function Admin() {
               <strong>{formatWeight(stats.done_grams_month)}</strong>
               <span>напечатано за месяц</span>
             </article>
-            <article className="stat-card">
-              <span className="stat-icon stat-brand">
-                <CoinsIcon size={20} />
-              </span>
-              <strong>{stats.credits_balance_total}</strong>
-              <span>кредитов у пользователей</span>
-            </article>
           </div>
 
           <section className="card admin-table-card">
             <div className="section-head">
               <div>
                 <h2>Последние заявки</h2>
-                <p>Свежие обращения — начните с новых.</p>
+                <p>Свежие обращения: начните с новых.</p>
               </div>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => setTab('orders')}>
                 Все заявки
               </button>
             </div>
+            {stats.recent.length === 0 ? (
+              <EmptyState
+                icon={<ListIcon size={22} />}
+                title="Заявок пока нет"
+                text="Новые заявки появятся здесь сразу после оформления."
+              />
+            ) : (
             <div className="table-wrap">
               <table className="data-table">
                 <thead>
@@ -357,6 +356,7 @@ export function Admin() {
                 </tbody>
               </table>
             </div>
+            )}
           </section>
         </div>
       ) : null}
@@ -397,7 +397,7 @@ export function Admin() {
                     <th>Пользователь</th>
                     <th>Параметры</th>
                     <th>Вес / время</th>
-                    <th>Оплата</th>
+                    <th>Стоимость</th>
                     <th>Статус</th>
                     <th>Действия</th>
                   </tr>
@@ -432,13 +432,8 @@ export function Admin() {
                       </td>
                       <td>
                         <div className="table-tags">
-                          <span>
-                            {order.billing === 'spool'
-                              ? 'своя катушка'
-                              : order.billing === 'credits'
-                                ? `${formatRub(order.price_rub)} · ${order.price_credits} кр.`
-                                : 'по согласованию'}
-                          </span>
+                          <span>{formatRub(order.price_rub)}</span>
+                          {order.billing === 'spool' ? <span>своя катушка</span> : null}
                         </div>
                       </td>
                       <td>
@@ -506,19 +501,28 @@ export function Admin() {
             <div className="page-loading">
               <Spinner label="Загружаем пользователей…" />
             </div>
+          ) : filteredUsers.length === 0 ? (
+            <EmptyState
+              icon={<UserIcon size={22} />}
+              title="Пользователи не найдены"
+              text="Измените запрос или сбросьте поиск, чтобы увидеть всех."
+              action={
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setUserQuery('')}>
+                  Сбросить поиск
+                </button>
+              }
+            />
           ) : (
             <div className="user-list">
               {filteredUsers.map((item) => (
                 <UserRow
                   key={item.user.id}
                   item={item}
-                  creditRate={me?.credit_rub_rate ?? 2}
                   onUpdated={(updated) =>
                     setUsers((current) =>
                       current.map((row) => (row.user.id === updated.user.id ? updated : row)),
                     )
                   }
-                  onRefresh={() => void load()}
                 />
               ))}
             </div>
@@ -563,6 +567,26 @@ export function Admin() {
                 void reloadPrinters()
                 void load()
               }}
+            />
+          ) : null}
+
+          {filteredPrinters.length === 0 ? (
+            <EmptyState
+              icon={<PrinterIcon size={22} />}
+              title="Принтеры не найдены"
+              text="Измените запрос или добавьте первый принтер мастерской."
+              action={
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => {
+                    setCreatingPrinter(true)
+                    setEditingPrinter(null)
+                  }}
+                >
+                  <PlusIcon size={16} /> Добавить принтер
+                </button>
+              }
             />
           ) : null}
 
@@ -613,6 +637,8 @@ export function Admin() {
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
+                    aria-label={`Удалить принтер «${printer.name}»`}
+                    title="Удалить принтер"
                     onClick={async () => {
                       if (!window.confirm(`Удалить «${printer.name}»?`)) return
                       try {
@@ -666,8 +692,9 @@ export function Admin() {
             <div>
               <h2>Катушки на приём</h2>
               <p>
-                Режим «кредиты» зачисляет стоимость пластика на баланс и добавляет граммы на склад.
-                Режим «для заказов» оставляет катушку за клиентом.
+                Режим «сдать мастерской» фиксирует стоимость пластика к выплате и добавляет граммы
+                на склад. Режим «для заказов» оставляет катушку за клиентом. Расчёт с заказчиком —
+                напрямую, вне платформы.
               </p>
             </div>
           </div>
@@ -688,8 +715,8 @@ export function Admin() {
                         {formatNumber(spool.weight_g)} г · {spool.user.full_name}
                       </strong>
                       <span>
-                        {spool.mode === 'credits'
-                          ? `обмен на ${spool.value_credits} кр. (${formatRub(spool.value_rub)})`
+                        {spool.mode === 'exchange'
+                          ? `сдать мастерской за ${formatRub(spool.value_rub)}`
                           : `для заказов клиента · ${formatRub(spool.value_rub)}`}
                       </span>
                     </div>
@@ -737,19 +764,12 @@ function statusLabel(status: OrderStatus): string {
 
 function UserRow({
   item,
-  creditRate,
   onUpdated,
-  onRefresh,
 }: {
   item: AdminUser
-  creditRate: number
   onUpdated: (updated: AdminUser) => void
-  onRefresh: () => void
 }) {
   const { push } = useToast()
-  const [panel, setPanel] = useState<'credits' | null>(null)
-  const [amount, setAmount] = useState('50')
-  const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
 
   const toggleRole = async (role: Role) => {
@@ -776,27 +796,6 @@ function UserRow({
       const updated = await adminApi.updateUser(item.user.id, { is_active: !item.user.is_active })
       onUpdated(updated)
       push(updated.user.is_active ? 'Пользователь разблокирован' : 'Пользователь заблокирован', 'info')
-    } catch (failure) {
-      push(formatApiError(failure), 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const grantCredits = async () => {
-    const delta = Number(amount)
-    if (!Number.isFinite(delta) || delta === 0) {
-      push('Укажите ненулевое количество кредитов', 'error')
-      return
-    }
-    setBusy(true)
-    try {
-      const result = await adminApi.grantCredits(item.user.id, delta, reason)
-      onUpdated({ ...item, balance_credits: result.balance_credits })
-      setPanel(null)
-      setReason('')
-      push(`Начислено ${delta} кр.`, 'success')
-      onRefresh()
     } catch (failure) {
       push(formatApiError(failure), 'error')
     } finally {
@@ -836,62 +835,10 @@ function UserRow({
 
       <div className="user-money">
         <div>
-          <span>Кредиты</span>
-          <strong>{item.balance_credits}</strong>
-        </div>
-        <div>
-          <span>В рублях</span>
-          <strong>{formatRub(item.balance_credits * creditRate)}</strong>
-        </div>
-        <div>
           <span>Заявок</span>
           <strong>{item.orders_count}</strong>
         </div>
       </div>
-
-      <div className="user-actions">
-        <button
-          type="button"
-          className={`btn btn-soft btn-xs${panel === 'credits' ? ' is-active' : ''}`}
-          onClick={() => setPanel(panel === 'credits' ? null : 'credits')}
-        >
-          <CoinsIcon size={14} /> Кредиты
-        </button>
-      </div>
-
-      {panel === 'credits' ? (
-        <div className="user-panel">
-          <div className="user-panel-fields">
-            <label className="field">
-              <span>Кредиты (+/−)</span>
-              <input
-                className="input input-sm"
-                type="number"
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-              />
-            </label>
-            <label className="field field-grow">
-              <span>Причина</span>
-              <input
-                className="input input-sm"
-                placeholder="Например: за моделирование"
-                value={reason}
-                onChange={(event) => setReason(event.target.value)}
-              />
-            </label>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              disabled={busy}
-              onClick={() => void grantCredits()}
-            >
-              {busy ? <span className="spinner spinner-light" /> : <CheckIcon size={15} />}
-              Применить
-            </button>
-          </div>
-        </div>
-      ) : null}
     </div>
   )
 }
@@ -1055,7 +1002,7 @@ function PrinterEditor({
             className="input"
             value={form.name}
             onChange={(event) => setForm({ ...form, name: event.target.value })}
-            placeholder="Например: Prusa MK4 — Ваня"
+            placeholder="Например: Prusa MK4, Ваня"
           />
         </label>
         <label className="field">

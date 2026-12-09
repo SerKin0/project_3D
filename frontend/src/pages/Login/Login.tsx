@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { authApi, formatApiError } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
@@ -6,12 +6,11 @@ import type { AuthConfig, Role } from '../../types'
 import { useToast } from '../../components/ui/Toast'
 import {
   AlertIcon,
-  ArrowRightIcon,
   CheckIcon,
   CubeIcon,
+  ListIcon,
   PrinterIcon,
   ShieldIcon,
-  SparklesIcon,
   UserIcon,
 } from '../../components/ui/icons'
 
@@ -21,18 +20,22 @@ const ERROR_MESSAGES: Record<string, string> = {
   oauth_failed: 'Google не подтвердил вход. Попробуйте ещё раз или используйте другой способ.',
 }
 
+// Та же проверка, что на backend: локальная часть, домен и TLD от 2 букв.
+const EMAIL_RE =
+  /^(?!\.)(?!.*\.\.)[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,63}$/
+
 const DEMO_ROLES: { role: Role; title: string; text: string; icon: typeof UserIcon }[] = [
   {
     role: 'student',
     title: 'Студент',
-    text: 'Заказ печати: кредиты, своя катушка, история.',
+    text: 'Заказ печати: цена, своя катушка, история.',
     icon: UserIcon,
   },
   {
     role: 'staff',
     title: 'Сотрудник',
-    text: 'Стартовый баланс кредитов вместо граммовой квоты.',
-    icon: SparklesIcon,
+    text: 'Работа с заявками кафедры и связь с печатниками.',
+    icon: ShieldIcon,
   },
   {
     role: 'modeler',
@@ -49,19 +52,23 @@ const DEMO_ROLES: { role: Role; title: string; text: string; icon: typeof UserIc
   {
     role: 'admin',
     title: 'Администратор',
-    text: 'Роли, склад материалов, кредиты, заявки.',
-    icon: ShieldIcon,
+    text: 'Роли, склад материалов, принтеры, заявки.',
+    icon: ListIcon,
   },
 ]
 
 export function Login() {
-  const { me, loginDemo, refresh } = useAuth()
+  const { me, login, loginDemo, refresh } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const { push } = useToast()
   const [config, setConfig] = useState<AuthConfig | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [emailError, setEmailError] = useState('')
+  const [passwordError, setPasswordError] = useState('')
   const telegramRef = useRef<HTMLDivElement>(null)
 
   const from = (location.state as { from?: string } | null)?.from ?? '/'
@@ -120,6 +127,28 @@ export function Login() {
     }
   }, [config?.telegram_bot_username, from, navigate, refresh])
 
+  const handleCredentials = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const value = email.trim().toLowerCase()
+    const emailMessage = EMAIL_RE.test(value) ? '' : 'Укажите почту в формате student@example.com'
+    const passwordMessage = password.trim() ? '' : 'Введите пароль'
+    setEmailError(emailMessage)
+    setPasswordError(passwordMessage)
+    if (emailMessage || passwordMessage) return
+
+    setBusy('email')
+    setError('')
+    try {
+      const data = await login(value, password)
+      push(`Добро пожаловать, ${data.user.full_name || value}`, 'success')
+      navigate(from, { replace: true })
+    } catch (failure) {
+      setError(formatApiError(failure))
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const handleDemo = async (role: Role) => {
     setBusy(role)
     setError('')
@@ -148,11 +177,10 @@ export function Login() {
         </Link>
 
         <div className="auth-copy">
-          <span className="eyebrow">Внутренний сервис</span>
           <h1>Вход в личный кабинет</h1>
           <p>
             Оформите заказ на печать, передайте свою катушку или найдите моделиста. Регистрация не
-            нужна — аккаунт создаётся при первом входе.
+            нужна: аккаунт создаётся при первом входе.
           </p>
         </div>
 
@@ -163,11 +191,70 @@ export function Login() {
           </div>
         ) : null}
 
-        <div className="demo-block">
-          <div className="auth-label">
-            <span>Быстрый демо-вход</span>
-            <span className="auth-hint">для проверки прототипа</span>
+        <form className="auth-form" onSubmit={handleCredentials} noValidate>
+          <div className="field">
+            <label htmlFor="auth-email">Почта</label>
+            <input
+              id="auth-email"
+              className={`input${emailError ? ' is-invalid' : ''}`}
+              type="email"
+              name="email"
+              autoComplete="email"
+              placeholder="student@example.com"
+              value={email}
+              onChange={(event) => {
+                setEmail(event.target.value)
+                if (emailError) setEmailError('')
+              }}
+              aria-invalid={emailError ? true : undefined}
+              aria-describedby={emailError ? 'auth-email-error' : undefined}
+            />
+            {emailError ? (
+              <span className="field-error" id="auth-email-error">
+                {emailError}
+              </span>
+            ) : null}
           </div>
+
+          <div className="field">
+            <label htmlFor="auth-password">Пароль</label>
+            <input
+              id="auth-password"
+              className={`input${passwordError ? ' is-invalid' : ''}`}
+              type="password"
+              name="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(event) => {
+                setPassword(event.target.value)
+                if (passwordError) setPasswordError('')
+              }}
+              aria-invalid={passwordError ? true : undefined}
+              aria-describedby={passwordError ? 'auth-password-error' : undefined}
+            />
+            {passwordError ? (
+              <span className="field-error" id="auth-password-error">
+                {passwordError}
+              </span>
+            ) : null}
+          </div>
+
+          <button type="submit" className="btn btn-primary btn-block" disabled={busy !== null}>
+            {busy === 'email' ? <span className="spinner spinner-light" /> : null}
+            Войти
+          </button>
+
+          <p className="auth-note">
+            Пароль не сверяется, достаточно непустого. Почта проверяется по формату, аккаунт
+            создаётся при первом входе.
+          </p>
+        </form>
+
+        <div className="auth-divider">
+          <span>или демо-вход</span>
+        </div>
+
+        <div className="demo-block">
           <div className="demo-grid demo-grid-five">
             {DEMO_ROLES.map(({ role, title, text, icon: Icon }) => (
               <button
@@ -184,7 +271,6 @@ export function Login() {
                   <strong>{title}</strong>
                   <small>{text}</small>
                 </span>
-                <ArrowRightIcon size={16} />
               </button>
             ))}
           </div>
@@ -222,26 +308,23 @@ export function Login() {
         ) : null}
 
         <p className="auth-legal">
-          При первом входе начисляется {config?.welcome_credits ?? 100} кредитов. Сотрудникам —
-          стартовый баланс {config?.staff_welcome_credits ?? 1500} кредитов. 1 кредит ={' '}
-          {config?.credit_rub_rate ?? 2} ₽.
+          Оплата печати происходит напрямую между заказчиком и печатником: платформа считает
+          стоимость, но деньги не принимает.
         </p>
       </div>
 
       <aside className="auth-side">
-        <div className="auth-side-glow" />
         <div className="auth-side-cube">
           <CubeIcon size={120} />
         </div>
         <div className="auth-side-copy">
-          <span className="hero-badge">3D-печать · ННГУ</span>
-          <h2>Файл — расчёт — готовая деталь</h2>
+          <h2>Файл, расчёт, готовая деталь</h2>
           <ul>
             <li>
               <CheckIcon size={17} /> Онлайн-просмотр STL, OBJ и 3MF
             </li>
             <li>
-              <CheckIcon size={17} /> Цена в рублях и кредитах до печати
+              <CheckIcon size={17} /> Цена в рублях до печати
             </li>
             <li>
               <CheckIcon size={17} /> Очередь и мастерская печатников

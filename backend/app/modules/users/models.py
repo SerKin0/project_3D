@@ -45,20 +45,7 @@ class UserStatsOut(BaseModel):
 
 class MeOut(BaseModel):
     user: UserOut
-    balance_credits: int
-    balance_rub: float
-    credit_rub_rate: float
     stats: UserStatsOut
-
-
-class TransactionOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: int
-    delta: int
-    reason: str
-    order_id: int | None = None
-    created_at: datetime
 
 
 class ProfileUpdateIn(BaseModel):
@@ -68,11 +55,6 @@ class ProfileUpdateIn(BaseModel):
     modeler_bio: str | None = Field(None, max_length=1200)
     modeler_specialties: list[str] | None = Field(None, max_length=8)
     portfolio_url: str | None = Field(None, max_length=512)
-
-
-class GrantCreditsIn(BaseModel):
-    delta: int = Field(..., ge=-100000, le=100000)
-    reason: str = Field("", max_length=250)
 
 
 class RoleUpdateIn(BaseModel):
@@ -85,7 +67,6 @@ class ActiveUpdateIn(BaseModel):
 
 class AdminUserOut(BaseModel):
     user: UserOut
-    balance_credits: int
     orders_count: int
 
 

@@ -12,8 +12,10 @@
 import io
 import os
 import shutil
+import struct
 import sys
 import zipfile
+import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -119,6 +121,106 @@ endfacet
 endsolid cube
 """
 
+CUBE_FACES = (
+    ((0, 0, 0), (10, 0, 0), (10, 10, 0)),
+    ((0, 0, 0), (10, 10, 0), (0, 10, 0)),
+    ((0, 0, 10), (10, 10, 10), (10, 0, 10)),
+    ((0, 0, 10), (0, 10, 10), (10, 10, 10)),
+    ((0, 0, 0), (10, 0, 10), (10, 0, 0)),
+    ((0, 0, 0), (0, 0, 10), (10, 0, 10)),
+    ((0, 10, 0), (10, 10, 0), (10, 10, 10)),
+    ((0, 10, 0), (10, 10, 10), (0, 10, 10)),
+    ((0, 0, 0), (0, 10, 0), (0, 10, 10)),
+    ((0, 0, 0), (0, 10, 10), (0, 0, 10)),
+    ((10, 0, 0), (10, 0, 10), (10, 10, 10)),
+    ((10, 0, 0), (10, 10, 10), (10, 10, 0)),
+)
+
+
+def cube_xml(offset_x: float = 0) -> tuple[str, str]:
+    vertices: list[tuple[float, float, float]] = []
+    triangles: list[tuple[int, int, int]] = []
+    for face in CUBE_FACES:
+        base = len(vertices)
+        for x, y, z in face:
+            vertices.append((x + offset_x, y, z))
+        triangles.append((base, base + 1, base + 2))
+    vertex_xml = "".join(
+        f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in vertices
+    )
+    triangle_xml = "".join(
+        f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in triangles
+    )
+    return vertex_xml, triangle_xml
+
+
+def pack_3mf(model_xml: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("3D/3dmodel.model", model_xml)
+    return buffer.getvalue()
+
+
+def multicolor_3mf() -> bytes:
+    left_vertices, left_triangles = cube_xml(0)
+    right_vertices, right_triangles = cube_xml(20)
+    return pack_3mf(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">
+  <resources>
+    <basematerials id="1">
+      <base name="Красный" displaycolor="#D64545"/>
+      <base name="Белый" displaycolor="#F1F1EC"/>
+    </basematerials>
+    <object id="2" type="model" pid="1" pindex="0">
+      <mesh>
+        <vertices>{left_vertices}</vertices>
+        <triangles>{left_triangles}</triangles>
+      </mesh>
+    </object>
+    <object id="3" type="model" pid="1" pindex="1">
+      <mesh>
+        <vertices>{right_vertices}</vertices>
+        <triangles>{right_triangles}</triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="2"/><item objectid="3"/></build>
+</model>"""
+    )
+
+
+def colorgroup_3mf() -> bytes:
+    left_vertices, left_triangles = cube_xml(0)
+    right_vertices, right_triangles = cube_xml(20)
+    return pack_3mf(
+        f"""<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter"
+  xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"
+  xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">
+  <resources>
+    <m:colorgroup id="9">
+      <m:color color="#00FF00"/>
+      <m:color color="#0000FF"/>
+    </m:colorgroup>
+    <object id="2" type="model" pid="9" pindex="0">
+      <mesh>
+        <vertices>{left_vertices}</vertices>
+        <triangles>{left_triangles}</triangles>
+      </mesh>
+    </object>
+    <object id="3" type="model" pid="9" pindex="1">
+      <mesh>
+        <vertices>{right_vertices}</vertices>
+        <triangles>{right_triangles}</triangles>
+      </mesh>
+    </object>
+  </resources>
+  <build><item objectid="2"/><item objectid="3"/></build>
+</model>"""
+    )
+
+
 
 def check(response, status=200, label=""):
     if response.status_code != status:
@@ -129,12 +231,56 @@ def check(response, status=200, label=""):
     return response.json() if response.content else None
 
 
+def make_png(width: int = 140, height: int = 110) -> bytes:
+    """Минимальный PNG для проверки превью (без Pillow)."""
+    raw = b"".join(b"\x00" + bytes((120, 130, 150)) * width for _ in range(height))
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        body = struct.pack(">I", len(data)) + tag + data
+        return body + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(raw, 9))
+        + chunk(b"IEND", b"")
+    )
+
+
 with TestClient(app) as client:
     check(client.get("/api/health"), label="health")
 
+    # Вход по почте и паролю: сверяется только формат почты.
+    check(
+        client.post("/api/auth/login", json={"email": "student", "password": "1234"}),
+        422,
+        "login rejects bad email",
+    )
+    check(
+        client.post(
+            "/api/auth/login",
+            json={"email": "mail.student@example.com", "password": "   "},
+        ),
+        422,
+        "login rejects empty password",
+    )
+    mail_student = check(
+        client.post(
+            "/api/auth/login",
+            json={"email": " Mail.Student@Example.COM ", "password": "1234"},
+        ),
+        label="login by email",
+    )
+    assert mail_student["user"]["email"] == "mail.student@example.com", mail_student
+    assert mail_student["user"]["roles"] == ["student"], mail_student
+    assert "balance_rub" not in mail_student, mail_student
+    print("  email login:", mail_student["user"]["email"])
+    check(client.post("/api/auth/logout"), label="logout after email login")
+
     student = check(client.post("/api/auth/demo", json={"role": "student"}), label="demo student")
-    assert student["balance_credits"] >= 100, student
-    print("  roles:", student["user"]["roles"], "balance:", student["balance_credits"])
+    assert "balance_rub" not in student, student
+    print("  roles:", student["user"]["roles"])
 
     catalog = check(client.get("/api/materials"), label="materials")
     print("  materials:", [(m["code"], m["stock_g"], m["vendor"]) for m in catalog["materials"]])
@@ -148,7 +294,32 @@ with TestClient(app) as client:
     )
     record = check(upload, 201, "upload")
     assert record["volume_mm3"] and record["bbox"], record
+    assert record["has_preview"] is False, record
     print("  volume:", record["volume_mm3"], "bbox:", record["bbox"])
+
+    preview_png = make_png()
+    preview = check(
+        client.post(
+            f"/api/files/{record['id']}/preview",
+            content=preview_png,
+            headers={"Content-Type": "image/png"},
+        ),
+        label="upload preview",
+    )
+    assert preview["has_preview"] is True, preview
+    preview_response = client.get(f"/api/files/{record['id']}/preview")
+    if preview_response.status_code != 200 or preview_response.content != preview_png:
+        raise SystemExit(f"preview GET: {preview_response.status_code}")
+    print("OK preview GET: image/png", len(preview_png), "bytes")
+    check(
+        client.post(
+            f"/api/files/{record['id']}/preview",
+            content=b"not a png",
+            headers={"Content-Type": "image/png"},
+        ),
+        415,
+        "reject non-png preview",
+    )
 
     quote = check(
         client.post(
@@ -157,8 +328,9 @@ with TestClient(app) as client:
         ),
         label="quote",
     )
-    print("  price:", quote["price_rub"], "₽ /", quote["price_credits"], "кр.", "billing:", quote["billing"])
-    assert quote["price_rub"] > 0 and quote["price_credits"] > 0
+    print("  price:", quote["price_rub"], "₽", "billing:", quote["billing"])
+    assert quote["price_rub"] > 0
+    assert quote["billing"] == "manual", quote
     assert quote["printer_fits"], quote
 
     order = check(
@@ -187,6 +359,11 @@ with TestClient(app) as client:
         client.post("/api/auth/demo", json={"role": "printer"}), label="demo printer"
     )
     print("  printer roles:", printer_me["user"]["roles"])
+
+    printer_preview = client.get(f"/api/files/{record['id']}/preview")
+    if printer_preview.status_code != 200:
+        raise SystemExit(f"printer preview: {printer_preview.status_code}")
+    print("OK printer sees order file preview: 200")
 
     # Библиотека печатника и общая палитра.
     library = check(client.get("/api/workshop/materials"), label="printer library")
@@ -292,7 +469,7 @@ with TestClient(app) as client:
         ),
         label="accept spool order",
     )
-    assert accepted2["billing"] == "spool" and accepted2["charged"], accepted2
+    assert accepted2["billing"] == "spool", accepted2
     check(client.post(f"/api/workshop/orders/{order2['id']}/start"), label="start spool order")
     check(
         client.post(f"/api/workshop/orders/{order2['id']}/finish", json={"comment": "Готово"}),
@@ -308,17 +485,17 @@ with TestClient(app) as client:
     modelers = check(client.get("/api/modelers"), label="modelers")
     print("  modelers:", [(m["full_name"], m["telegram"], m["specialties"]) for m in modelers])
 
-    # Staff starting balance
-    staff = check(client.post("/api/auth/demo", json={"role": "staff"}), label="demo staff")
-    print("  staff balance:", staff["balance_credits"], "rub:", staff["balance_rub"])
-    assert staff["balance_credits"] >= 1500
+    # Staff login stays available without a starting balance.
+    check(client.post("/api/auth/demo", json={"role": "staff"}), label="demo staff")
 
     # Admin: roles, materials, stats
     check(client.post("/api/auth/demo", json={"role": "admin"}), label="demo admin")
     stats = check(client.get("/api/admin/stats"), label="admin stats")
     print("  stats:", stats["total"], "orders")
+    assert "balance_total_rub" not in stats, stats
     users = check(client.get("/api/admin/users"), label="admin users")
     print("  users:", len(users["items"]))
+    assert all("balance_rub" not in item for item in users["items"]), users
     patched = check(
         client.patch(
             f"/api/admin/users/{modelers[0]['id']}",
@@ -332,7 +509,7 @@ with TestClient(app) as client:
         label="material stock patch",
     )
 
-    # --- Отказ печатника с причиной и возврат кредитов ---
+    # --- Отказ печатника с причиной ---
     check(client.post("/api/auth/demo", json={"role": "student"}), label="student for decline")
     upload3 = check(
         client.post("/api/files", files={"file": ("cube3.stl", CUBE_STL.encode(), "model/stl")}),
@@ -346,7 +523,7 @@ with TestClient(app) as client:
         ),
         label="quote before decline",
     )
-    assert quote3["billing"] == "credits", quote3
+    assert quote3["billing"] == "manual", quote3
     order3 = check(
         client.post(
             "/api/orders",
@@ -364,30 +541,31 @@ with TestClient(app) as client:
         label="decline order",
     )
     assert declined["status"] == "rejected" and declined["decline_reason"] == "too_complex", declined
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student after decline")
-    me_after = check(client.get("/api/users/me"), label="balance after refund")
-    print("  balance after refund:", me_after["balance_credits"])
-    assert me_after["balance_credits"] >= 70, me_after
 
-    # --- Катушка с обменом на кредиты и пополнение склада ---
-    before_me = check(client.get("/api/users/me"), label="balance before spool exchange")
+    # --- Катушка со сдачей мастерской и пополнение склада ---
+    check(client.post("/api/auth/demo", json={"role": "student"}), label="student before spool exchange")
     before_payload = check(client.get("/api/materials"), label="stock before")
     before_materials = {item["code"]: item for item in before_payload["materials"]}
     spool2 = check(
         client.post(
             "/api/spools",
-            json={"material": "PLA", "weight_g": 500, "mode": "credits"},
+            json={"material": "PLA", "weight_g": 500, "mode": "exchange"},
         ),
         201,
-        "spool credits offer",
+        "spool exchange offer",
     )
-    check(client.post("/api/auth/demo", json={"role": "printer"}), label="printer accepts credits spool")
-    check(client.post(f"/api/workshop/spools/{spool2['id']}/accept"), label="accept credits spool")
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student after exchange")
-    after_me = check(client.get("/api/users/me"), label="balance after spool exchange")
-    delta_credits = after_me["balance_credits"] - before_me["balance_credits"]
-    print("  spool exchange credits:", delta_credits, "expected:", spool2["value_credits"])
-    assert delta_credits == spool2["value_credits"], (delta_credits, spool2)
+    check(client.post("/api/auth/demo", json={"role": "printer"}), label="printer accepts spool")
+    accepted_spool = check(
+        client.post(f"/api/workshop/spools/{spool2['id']}/accept"),
+        label="accept exchange spool",
+    )
+    assert accepted_spool["payout_rub"] == round(accepted_spool["value_rub"]), accepted_spool
+    print(
+        "  spool payout (off-platform):",
+        accepted_spool["payout_rub"],
+        "expected:",
+        round(accepted_spool["value_rub"]),
+    )
     after_payload = check(client.get("/api/materials"), label="stock after")
     after_materials = {item["code"]: item for item in after_payload["materials"]}
     print(
@@ -418,6 +596,190 @@ with TestClient(app) as client:
     public_modelers = check(client.get("/api/modelers"), label="public modelers")
     assert public_modelers and public_modelers[0]["telegram"] == "demo_modeler", public_modelers
     print("  modeler contacts:", public_modelers[0]["telegram"], public_modelers[0]["email"])
+
+    # --- Заявка от роли студента, вошедшего по почте ---
+    check(
+        client.post(
+            "/api/auth/login",
+            json={"email": "mail.student@example.com", "password": "1234"},
+        ),
+        label="student login for order",
+    )
+    upload4 = check(
+        client.post("/api/files", files={"file": ("student.stl", CUBE_STL.encode(), "model/stl")}),
+        201,
+        "upload student file",
+    )
+    quote4 = check(
+        client.post(
+            "/api/orders/quote",
+            json={"file_ids": [upload4["id"]], "material": "PLA", "color": "black", "quantity": 2},
+        ),
+        label="student quote",
+    )
+    print(
+        "  student quote:",
+        quote4["price_rub"],
+        "₽",
+        quote4["billing"],
+    )
+    assert quote4["billing"] == "manual" and quote4["can_place"], quote4
+
+    check(
+        client.post(
+            "/api/orders",
+            json={
+                "file_ids": [upload4["id"]],
+                "title": "Student order",
+                "material": "PLA",
+                "deadline": "2000-01-01",
+            },
+        ),
+        422,
+        "student order rejects past deadline",
+    )
+    check(
+        client.post("/api/orders", json={"file_ids": [], "title": "No files", "material": "PLA"}),
+        422,
+        "student order requires a file",
+    )
+
+    order4 = check(
+        client.post(
+            "/api/orders",
+            json={
+                "file_ids": [upload4["id"]],
+                "title": "Student order",
+                "material": "PLA",
+                "color": "black",
+                "quantity": 2,
+                "comment": "Проверка заявки студента",
+            },
+        ),
+        201,
+        "student order",
+    )
+    print("  student order:", order4["number"], order4["status"], order4["price_rub"], "₽")
+    assert order4["status"] == "new" and order4["user"]["roles"] == ["student"], order4
+    assert order4["quantity"] == 2, order4
+    assert [item["id"] for item in order4["files"]] == [upload4["id"]], order4
+    assert order4["files"][0]["quantity"] == 2, order4
+    assert check(client.get("/api/files/staged"), label="student staged files empty") == []
+
+    mine4 = check(client.get("/api/orders?scope=mine"), label="student own orders")
+    assert any(item["id"] == order4["id"] for item in mine4), mine4
+
+    # Студент не должен попадать в мастерскую и админку.
+    check(client.get("/api/workshop/orders"), 403, "student cannot open workshop")
+    check(client.get("/api/admin/stats"), 403, "student cannot open admin stats")
+    check(
+        client.post(
+            f"/api/workshop/orders/{order4['id']}/accept",
+            json={"printer_id": printers[0]["id"]},
+        ),
+        403,
+        "student cannot accept own order",
+    )
+
+    cancelled4 = check(client.post(f"/api/orders/{order4['id']}/cancel"), label="student cancels order")
+    assert cancelled4["status"] == "cancelled", cancelled4
+
+    # Многоцветный 3MF: палитра, сопоставление цветов и архив.
+    multi = check(
+        client.post(
+            "/api/files",
+            files={"file": ("two-colors.3mf", multicolor_3mf(), "model/3mf")},
+        ),
+        201,
+        "upload multicolor 3mf",
+    )
+    print("  colors:", multi["colors"])
+    assert multi["multicolor"] is True and len(multi["colors"]) == 2, multi
+    assert {item["hex"] for item in multi["colors"]} == {"#d64545", "#f1f1ec"}, multi
+    assert all(0 < item["share"] <= 1 for item in multi["colors"]), multi
+    assert abs(sum(item["share"] for item in multi["colors"]) - 1) < 0.01, multi
+
+    multi_id = multi["id"]
+    multi_map = [
+        {"file_id": multi_id, "hex": "#D64545", "color": "red"},
+        {"file_id": multi_id, "hex": "#f1f1ec", "color": "white"},
+    ]
+    quote_multi = check(
+        client.post(
+            "/api/orders/quote",
+            json={
+                "file_ids": [multi_id],
+                "material": "PLA",
+                "color": "red",
+                "color_map": multi_map,
+            },
+        ),
+        label="quote multicolor",
+    )
+    assert quote_multi["multicolor"] is True and len(quote_multi["color_map"]) == 2, quote_multi
+    assert any("Многоцветная" in item for item in quote_multi["warnings"]), quote_multi
+
+    check(
+        client.post(
+            "/api/orders/quote",
+            json={
+                "file_ids": [multi_id],
+                "material": "PLA",
+                "color": "red",
+                "color_map": [{"file_id": multi_id, "hex": "#123456", "color": "red"}],
+            },
+        ),
+        422,
+        "unknown model color rejected",
+    )
+    check(
+        client.post(
+            "/api/orders/quote",
+            json={
+                "file_ids": [multi_id],
+                "material": "PLA",
+                "color": "red",
+                "color_map": [{"file_id": multi_id, "hex": "#d64545", "color": "beige"}],
+            },
+        ),
+        422,
+        "unavailable mapped color rejected",
+    )
+
+    multi_order = check(
+        client.post(
+            "/api/orders",
+            json={
+                "file_ids": [multi_id],
+                "title": "Two-color cube",
+                "material": "PLA",
+                "color": "black",
+                "color_map": multi_map,
+            },
+        ),
+        201,
+        "create multicolor order",
+    )
+    assert multi_order["multicolor"] is True and len(multi_order["color_map"]) == 2, multi_order
+    assert multi_order["color_map"][0]["hex"] == "#d64545", multi_order
+    assert multi_order["color"] == "red", multi_order
+    multi_archive = client.get(f"/api/orders/{multi_order['id']}/archive")
+    check(multi_archive, label="multicolor archive")
+    with zipfile.ZipFile(io.BytesIO(multi_archive.content)) as zf:
+        readme = zf.read("order.txt").decode("utf-8")
+    assert "Цвета модели:" in readme and "#d64545" in readme, readme
+    print("  archive colors:", [line for line in readme.splitlines() if line.startswith("- ")][-2:])
+
+    group = check(
+        client.post(
+            "/api/files",
+            files={"file": ("group.3mf", colorgroup_3mf(), "model/3mf")},
+        ),
+        201,
+        "upload colorgroup 3mf",
+    )
+    assert group["multicolor"] is True, group
+    assert {item["hex"] for item in group["colors"]} == {"#00ff00", "#0000ff"}, group
 
 print("SMOKE OK")
 shutil.rmtree("smoke_uploads", ignore_errors=True)

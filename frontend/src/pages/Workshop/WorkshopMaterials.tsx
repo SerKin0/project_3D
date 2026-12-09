@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
-import { Link } from 'react-router-dom'
 import { formatApiError, materialsApi, printerMaterialsApi } from '../../api/client'
 import { FALLBACK_CATALOG } from '../../data/materials'
 import { plural } from '../../data/labels'
@@ -21,7 +20,6 @@ import {
   PaintIcon,
   PlusIcon,
   RotateIcon,
-  SparklesIcon,
   XIcon,
 } from '../../components/ui/icons'
 
@@ -85,6 +83,7 @@ function MaterialSheet({
   const [step, setStep] = useState<1 | 2>(1)
   const [selected, setSelected] = useState<Material | null>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
+  const sheetRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     if (!open) return
@@ -103,6 +102,24 @@ function MaterialSheet({
     document.body.style.overflow = 'hidden'
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose()
+      if (event.key !== 'Tab') return
+      const root = sheetRef.current
+      if (!root) return
+      const focusable = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((element) => element.offsetParent !== null)
+      if (focusable.length === 0) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => {
@@ -153,6 +170,7 @@ function MaterialSheet({
   return createPortal(
     <div className="inv-sheet-backdrop" onClick={onClose}>
       <section
+        ref={sheetRef}
         className="inv-sheet"
         role="dialog"
         aria-modal="true"
@@ -247,7 +265,7 @@ function MaterialSheet({
               <div className="inv-palette-head">
                 <div>
                   <strong>Палитра мастерской</strong>
-                  <span>Нажмите на цвет — он сразу появится в наличии</span>
+                  <span>Нажмите на цвет, он сразу появится в наличии</span>
                 </div>
                 <span className="inv-palette-count">{colors.length} цветов</span>
               </div>
@@ -436,7 +454,7 @@ export function WorkshopMaterials() {
       ])
       setSheetOpen(false)
       setInitialMaterial(null)
-      push(`${material.label} · ${color.label} — теперь в наличии`, 'success')
+      push(`${material.label} · ${color.label}: теперь в наличии`, 'success')
     } catch (failure) {
       setSheetError(formatApiError(failure))
     } finally {
@@ -459,18 +477,12 @@ export function WorkshopMaterials() {
   return (
     <div className="page inv-page">
       <PageHeader
-        eyebrow="Библиотека печатника"
         title="Мои пластики"
-        subtitle="Отметьте типы и цвета, которые есть в наличии. Эта полка собирает общую палитру мастерской — заказчик видит только реально доступные цвета."
+        subtitle="Отметьте типы и цвета, которые есть в наличии. Эта полка собирает общую палитру мастерской. Заказчик видит только реально доступные цвета."
         actions={
-          <>
-            <Link to="/workshop" className="btn btn-ghost btn-sm">
-              <ArrowLeftIcon size={16} /> Очередь
-            </Link>
-            <button type="button" className="btn btn-primary" onClick={() => openSheet()}>
-              <PlusIcon size={17} /> Добавить пластик
-            </button>
-          </>
+          <button type="button" className="btn btn-primary" onClick={() => openSheet()}>
+            <PlusIcon size={17} /> Добавить пластик
+          </button>
         }
       />
 
@@ -488,7 +500,6 @@ export function WorkshopMaterials() {
           </div>
         </div>
         <div className="inv-overview-side">
-          <span className="live-dot" />
           Общая база мастерской
         </div>
         <button
@@ -513,7 +524,7 @@ export function WorkshopMaterials() {
         <EmptyState
           icon={<PaintIcon size={23} />}
           title="На полке пока пусто"
-          text="Добавьте первый тип и цвет — заказчики увидят его в палитре и не отменят заказ из-за отсутствия пластика."
+          text="Добавьте первый тип и цвет: заказчики увидят его в палитре и не отменят заказ из-за отсутствия пластика."
           action={
             <button type="button" className="btn btn-primary" onClick={() => openSheet()}>
               <PlusIcon size={17} /> Добавить первый пластик
@@ -599,7 +610,7 @@ export function WorkshopMaterials() {
 
       {items.length > 0 ? (
         <div className="inv-footnote">
-          <SparklesIcon size={16} />
+          <PaintIcon size={16} />
           <span>
             Нажмите на тип, чтобы быстро добавить ещё один цвет. Крестик у цвета убирает его из
             наличия.
@@ -607,9 +618,11 @@ export function WorkshopMaterials() {
         </div>
       ) : null}
 
-      <button type="button" className="inv-fab" onClick={() => openSheet()}>
-        <PlusIcon size={20} /> Добавить пластик
-      </button>
+      {items.length > 0 ? (
+        <button type="button" className="inv-fab" onClick={() => openSheet()}>
+          <PlusIcon size={20} /> Добавить пластик
+        </button>
+      ) : null}
 
       <MaterialSheet
         open={sheetOpen}

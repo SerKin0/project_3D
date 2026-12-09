@@ -10,24 +10,17 @@ from app.modules.users.models import (
     MeOut,
     ModelerOut,
     ProfileUpdateIn,
-    TransactionOut,
     UserOut,
 )
 from app.modules.users.orm import User
-from app.services.pricing import credit_rub_rate
 
 router = APIRouter(prefix="/users", tags=["users"])
 modelers_router = APIRouter(tags=["modelers"])
 
 
 async def me_payload(db: AsyncSession, user: User) -> dict:
-    balance = await service.balance_credits(db, user.id)
-    rate = credit_rub_rate()
     return {
         "user": UserOut.model_validate(user),
-        "balance_credits": balance,
-        "balance_rub": round(balance * rate, 2),
-        "credit_rub_rate": rate,
         "stats": await service.user_stats(db, user.id),
     }
 
@@ -57,14 +50,6 @@ async def update_me(
     except service.UserError as error:
         raise HTTPException(status_code=error.status_code, detail=error.message) from error
     return MeOut(**await me_payload(db, user))
-
-
-@router.get("/me/transactions", response_model=list[TransactionOut])
-async def my_transactions(
-    user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
-) -> list[TransactionOut]:
-    rows = await service.transactions(db, user.id)
-    return [TransactionOut.model_validate(row) for row in rows]
 
 
 @modelers_router.get("/modelers", response_model=list[ModelerOut])

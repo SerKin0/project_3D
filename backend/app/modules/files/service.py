@@ -1,6 +1,8 @@
 """Приём, анализ, выдача и удаление файлов моделей."""
 
 import asyncio
+import struct
+from dataclasses import asdict
 from pathlib import Path
 
 from fastapi import UploadFile
@@ -11,7 +13,17 @@ from app.config import settings
 from app.modules.files.orm import StoredFile
 from app.modules.users.orm import User
 from app.services import mesh
-from app.services.storage import ALLOWED_EXTENSIONS, EmptyFile, FileTooLarge, StorageError, storage
+from app.services.storage import (
+    ALLOWED_EXTENSIONS,
+    THUMBNAIL_MAX_BYTES,
+    EmptyFile,
+    FileTooLarge,
+    StorageError,
+    storage,
+)
+
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+MAX_PREVIEW_SIDE = 480
 
 
 class FileError(Exception):
@@ -37,7 +49,7 @@ def _extension(filename: str) -> str:
 
 async def _analyze(path: Path, ext: str, size: int) -> tuple[mesh.MeshInfo | None, str | None]:
     if size > settings.max_analyze_bytes:
-        return None, f"Файл больше {settings.max_analyze_mb} МБ — объём проверит оператор"
+        return None, f"Файл больше {settings.max_analyze_mb} МБ: объём проверит оператор"
     try:
         data = await asyncio.to_thread(path.read_bytes)
         info = await asyncio.to_thread(mesh.parse_mesh, data, ext)
@@ -45,7 +57,7 @@ async def _analyze(path: Path, ext: str, size: int) -> tuple[mesh.MeshInfo | Non
     except mesh.MeshParseError as error:
         return None, str(error)[:250]
     except (OSError, ValueError, MemoryError):
-        return None, "Не удалось разобрать модель — объём проверит оператор"
+        return None, "Не удалось разобрать модель: объём проверит оператор"
 
 
 async def _persist(
@@ -72,6 +84,7 @@ async def _persist(
         triangles=info.triangles if info else None,
         watertight=info.watertight if info else None,
         parse_error=parse_error,
+        colors=[asdict(color) for color in info.colors] if info and info.colors else None,
     )
     db.add(record)
     try:
@@ -138,12 +151,54 @@ def can_view(file: StoredFile, user: User) -> bool:
     return file.user_id == user.id or user.is_admin
 
 
+def can_view_preview(file: StoredFile, user: User) -> bool:
+    """Превью заказанного файла видят ещё и печатники — им нужен контекст очереди."""
+    return can_view(file, user) or (file.order_id is not None and user.is_printer)
+
+
+def _validate_preview(data: bytes) -> None:
+    if len(data) > THUMBNAIL_MAX_BYTES:
+        raise FileError(f"Превью больше {THUMBNAIL_MAX_BYTES // 1024} КБ", 413)
+    if len(data) < 24 or not data.startswith(PNG_SIGNATURE):
+        raise FileError("Превью должно быть PNG-файлом", 415)
+    width, height = struct.unpack(">II", data[16:24])
+    if not width or not height:
+        raise FileError("Некорректный размер превью", 422)
+    if width > MAX_PREVIEW_SIDE or height > MAX_PREVIEW_SIDE:
+        raise FileError(f"Превью больше {MAX_PREVIEW_SIDE}×{MAX_PREVIEW_SIDE} пикселей", 422)
+
+
+async def save_preview(db: AsyncSession, user: User, file: StoredFile, data: bytes) -> StoredFile:
+    if file.user_id != user.id and not user.is_admin:
+        raise FileError("Файл принадлежит другому пользователю", 403)
+    _validate_preview(data)
+
+    previous_key = file.preview_key
+    try:
+        key = await asyncio.to_thread(storage.save_preview, data)
+    except StorageError as error:
+        raise FileError(str(error), 400) from error
+
+    file.preview_key = key
+    try:
+        await db.commit()
+    except Exception:
+        storage.delete(key)
+        raise
+    if previous_key and previous_key != key:
+        storage.delete(previous_key)
+    await db.refresh(file)
+    return file
+
+
 async def delete_staged(db: AsyncSession, user: User, file: StoredFile) -> None:
     if file.user_id != user.id:
         raise FileError("Файл принадлежит другому пользователю", 403)
     if file.order_id is not None:
         raise FileError("Файл уже прикреплён к заказу", 409)
     storage.delete(file.stored_key)
+    if file.preview_key:
+        storage.delete(file.preview_key)
     await db.delete(file)
     await db.commit()
 
