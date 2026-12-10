@@ -22,6 +22,7 @@ import { FALLBACK_CATALOG } from '../../data/materials'
 import { printerFit, printerSizeLabel } from '../../data/printers'
 import type { DeclineReason, OrderDetail as OrderDetailType, OrderStatus, Printer } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
+import { FilamentSpool } from '../../components/ui/FilamentSpool'
 import { ModelThumb } from '../../components/model-viewer/ModelThumb'
 import { ErrorBanner, Spinner } from '../../components/ui/Feedback'
 import { BillingBadge, StatusBadge, statusLabel } from '../../components/ui/StatusBadge'
@@ -810,11 +811,9 @@ export function OrderDetail() {
                         <span className="order-color-arrow" aria-hidden="true">
                           →
                         </span>
-                        <span
-                          className="order-color-dot"
-                          style={{ background: target?.hex ?? '#8b929e' }}
-                          aria-hidden="true"
-                        />
+                        <span className="order-color-spool" aria-hidden="true">
+                          <FilamentSpool color={target?.hex ?? '#8b929e'} size={18} />
+                        </span>
                         <span>{colorLabel(item.color)}</span>
                       </li>
                     )

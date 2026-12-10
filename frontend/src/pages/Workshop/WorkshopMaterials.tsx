@@ -12,6 +12,7 @@ import type {
 } from '../../types'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorBanner } from '../../components/ui/Feedback'
+import { FilamentSpool } from '../../components/ui/FilamentSpool'
 import { useToast } from '../../components/ui/Toast'
 import {
   ArrowLeftIcon,
@@ -39,15 +40,6 @@ const GROUP_ACCENTS: Record<string, string> = {
 
 function groupAccent(code: string): string {
   return GROUP_ACCENTS[code] ?? GROUP_ACCENTS.other
-}
-
-function isLight(hex: string): boolean {
-  const value = hex.replace('#', '')
-  if (value.length !== 6) return false
-  const red = Number.parseInt(value.slice(0, 2), 16)
-  const green = Number.parseInt(value.slice(2, 4), 16)
-  const blue = Number.parseInt(value.slice(4, 6), 16)
-  return (red * 299 + green * 587 + blue * 114) / 1000 > 165
 }
 
 function temperatureLabel(material: Material): string {
@@ -291,15 +283,14 @@ function MaterialSheet({
                         className={`inv-palette-swatch${
                           color.code === 'transparent' ? ' is-clear' : ''
                         }`}
-                        style={{
-                          background: color.hex,
-                          color: isLight(color.hex) ? '#171a23' : '#fff',
-                        }}
                       >
+                        <FilamentSpool color={color.hex} size={46} />
                         {busy ? (
                           <span className="spinner spinner-sm" />
                         ) : owned ? (
-                          <CheckIcon size={18} />
+                          <span className="inv-palette-check">
+                            <CheckIcon size={13} />
+                          </span>
                         ) : null}
                       </span>
                       <span className="inv-palette-label">{color.label}</span>
@@ -589,10 +580,9 @@ export function WorkshopMaterials() {
                           aria-label={`Убрать из наличия: ${type.label}, ${item.color_label}`}
                           title="Убрать из наличия"
                         >
-                          <span
-                            className="inv-color-dot"
-                            style={{ background: item.color_hex }}
-                          />
+                          <span className="inv-color-spool">
+                            <FilamentSpool color={item.color_hex} size={22} />
+                          </span>
                           <span>{item.color_label}</span>
                           <span className="inv-color-x">
                             <XIcon size={12} />

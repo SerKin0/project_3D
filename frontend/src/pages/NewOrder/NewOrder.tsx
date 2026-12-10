@@ -26,6 +26,7 @@ import type {
   Spool,
 } from '../../types'
 import { FileDropzone } from '../../components/file-dropzone/FileDropzone'
+import { FilamentSpool } from '../../components/ui/FilamentSpool'
 import { ModelThumb } from '../../components/model-viewer/ModelThumb'
 import {
   THUMBNAIL_BACKFILL_BYTES,
@@ -846,11 +847,9 @@ export function NewOrder() {
                                     ))}
                                   </select>
                                 </label>
-                                <span
-                                  className="color-map-target-dot"
-                                  style={{ background: target?.hex ?? '#8b929e' }}
-                                  aria-hidden="true"
-                                />
+                                <span className="color-map-target-dot" aria-hidden="true">
+                                  <FilamentSpool color={target?.hex ?? '#8b929e'} size={22} />
+                                </span>
                                 <button
                                   type="button"
                                   className={`icon-btn${isActive && pickMode ? ' is-active' : ''}`}
@@ -1150,16 +1149,18 @@ export function NewOrder() {
                     <button
                       key={color.code}
                       type="button"
-                      className={`swatch${form.color === color.code ? ' is-selected' : ''}`}
-                      style={{ background: color.hex }}
+                      className={`spool-swatch${form.color === color.code ? ' is-selected' : ''}`}
                       title={
                         (color as PaletteColor).printers > 1
                           ? `${color.label} · у ${(color as PaletteColor).printers} печатников`
                           : color.label
                       }
                       aria-label={color.label}
+                      aria-pressed={form.color === color.code}
                       onClick={() => update('color', color.code)}
-                    />
+                    >
+                      <FilamentSpool color={color.hex} size={34} />
+                    </button>
                   ))}
                 </div>
                 <span className="hint">
@@ -1530,7 +1531,10 @@ export function NewOrder() {
                   </div>
                   <div>
                     <span>Цвет</span>
-                    <b>{selectedColor?.label ?? form.color}</b>
+                    <b className="receipt-color">
+                      <FilamentSpool color={selectedColor?.hex ?? '#8b929e'} size={20} />
+                      {selectedColor?.label ?? form.color}
+                    </b>
                   </div>
                   {colorPayload.length > 1 ? (
                     <div>
