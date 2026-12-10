@@ -85,6 +85,8 @@ async def _persist(
         watertight=info.watertight if info else None,
         parse_error=parse_error,
         colors=[asdict(color) for color in info.colors] if info and info.colors else None,
+        plates=info.plates if info else 1,
+        parts=[asdict(part) for part in info.parts] if info and info.parts else None,
     )
     db.add(record)
     try:

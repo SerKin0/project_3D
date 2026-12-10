@@ -183,6 +183,28 @@ export function OrderDetail() {
     [order, activeFileId],
   )
 
+  const orderMaterials = useMemo(() => {
+    if (!order) return []
+    const materials = [...new Set(order.files.map((file) => file.material).filter(Boolean) as string[])]
+    return materials.length ? materials : [order.material]
+  }, [order])
+
+  const orderColors = useMemo(() => {
+    if (!order) return []
+    const colors = [...new Set(order.files.map((file) => file.color).filter(Boolean) as string[])]
+    return colors.length ? colors : [order.color]
+  }, [order])
+
+  const hiddenParts = useMemo(() => {
+    if (!order || !activeFile || !activeFile.parts.length) return []
+    const selected = new Set(
+      order.part_map
+        .filter((part) => part.file_id === activeFile.id)
+        .map((part) => part.part_id),
+    )
+    return activeFile.parts.filter((part) => !selected.has(part.id)).map((part) => part.index)
+  }, [order, activeFile])
+
   const viewerColorMap = useMemo(() => {
     if (!order || !activeFile) return {}
     return fileColorMap(order, activeFile)
@@ -190,11 +212,15 @@ export function OrderDetail() {
 
   const printerChoices = useMemo(() => {
     if (!order) return []
+    const materials = [
+      ...new Set(order.files.map((file) => file.material).filter(Boolean) as string[]),
+    ]
+    if (!materials.length) materials.push(order.material)
     return printers
       .filter((printer) => printer.is_active)
       .map((printer) => ({
         printer,
-        fit: printerFit(printer, order.files, order.material),
+        fit: printerFit(printer, order.files, materials),
       }))
   }, [printers, order])
 
@@ -370,7 +396,11 @@ export function OrderDetail() {
           'файл',
           'файла',
           'файлов',
-        )} · ${materialLabel(order.material)}`}
+        )} · ${
+          orderMaterials.length === 1
+            ? materialLabel(orderMaterials[0])
+            : `${orderMaterials.length} материала`
+        }`}
         actions={
           <>
             <StatusBadge status={order.status} />
@@ -650,7 +680,7 @@ export function OrderDetail() {
                   </div>
                 }
               >
-                <ModelViewer file={activeFile} colorMap={viewerColorMap} />
+                <ModelViewer file={activeFile} colorMap={viewerColorMap} hiddenParts={hiddenParts} />
               </Suspense>
             </section>
           ) : null}
@@ -672,10 +702,11 @@ export function OrderDetail() {
                   <div className="download-copy">
                     <strong>{file.orig_filename}</strong>
                     <span>
-                      {file.quantity} шт. · {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
-                      {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
-                      {file.multicolor
-                        ? ` · ${file.colors.length} ${plural(file.colors.length, 'цвет', 'цвета', 'цветов')}`
+                      {materialLabel(file.material ?? order.material)} ·{' '}
+                      {colorLabel(file.color ?? order.color)} · {file.quantity} шт. ·{' '}
+                      {formatFileSize(file.size_bytes)} · {formatDimensions(file.bbox)}
+                      {file.parts.length
+                        ? ` · ${file.parts.length} ${plural(file.parts.length, 'деталь', 'детали', 'деталей')}`
                         : ''}
                     </span>
                   </div>
@@ -743,11 +774,19 @@ export function OrderDetail() {
             <dl className="spec-list">
               <div>
                 <dt>Материал</dt>
-                <dd>{materialLabel(order.material)}</dd>
+                <dd>
+                  {orderMaterials.length === 1
+                    ? materialLabel(orderMaterials[0])
+                    : orderMaterials.map((material) => materialLabel(material)).join(', ')}
+                </dd>
               </div>
               <div>
                 <dt>Цвет</dt>
-                <dd>{colorLabel(order.color)}</dd>
+                <dd>
+                  {orderColors.length === 1
+                    ? colorLabel(orderColors[0])
+                    : orderColors.map((color) => colorLabel(color)).join(', ')}
+                </dd>
               </div>
               <div>
                 <dt>Качество</dt>

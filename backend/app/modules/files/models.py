@@ -14,6 +14,17 @@ class FileColorOut(BaseModel):
     volume_mm3: float | None = None
 
 
+class FilePartOut(BaseModel):
+    id: str
+    name: str
+    plate: int | None = None
+    volume_mm3: float = 0
+    bbox: list[float] | None = None
+    triangles: int = 0
+    index: int = 0
+    color: str | None = None
+
+
 class FileOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -22,6 +33,9 @@ class FileOut(BaseModel):
     ext: str
     size_bytes: int
     quantity: int = 1
+    material: str | None = None
+    color: str | None = None
+    plates: int = 1
     volume_mm3: float | None = None
     surface_mm2: float | None = None
     bbox: list[float] | None = None
@@ -31,11 +45,17 @@ class FileOut(BaseModel):
     has_preview: bool = False
     colors: list[FileColorOut] = Field(default_factory=list)
     multicolor: bool = False
+    parts: list[FilePartOut] = Field(default_factory=list)
     created_at: datetime
 
     @field_validator("colors", mode="before")
     @classmethod
     def _no_colors_as_empty(cls, value):
+        return value if isinstance(value, list) else []
+
+    @field_validator("parts", mode="before")
+    @classmethod
+    def _no_parts_as_empty(cls, value):
         return value if isinstance(value, list) else []
 
 

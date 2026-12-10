@@ -49,12 +49,26 @@ export interface FileColor {
   volume_mm3: number | null
 }
 
+export interface FilePart {
+  id: string
+  name: string
+  plate: number | null
+  volume_mm3: number
+  bbox: number[] | null
+  triangles: number
+  index: number
+  color: string | null
+}
+
 export interface ModelFile {
   id: number
   orig_filename: string
   ext: string
   size_bytes: number
   quantity: number
+  material: string | null
+  color: string | null
+  plates: number
   volume_mm3: number | null
   surface_mm2: number | null
   bbox: number[] | null
@@ -64,7 +78,23 @@ export interface ModelFile {
   has_preview: boolean
   colors: FileColor[]
   multicolor: boolean
+  parts: FilePart[]
   created_at: string
+}
+
+export interface FileMaterialInput {
+  file_id: number
+  material: string
+  color: string
+}
+
+export interface FilePartInput {
+  file_id: number
+  part_id: string
+  material: string
+  color: string
+  quantity: number
+  enabled?: boolean
 }
 
 export interface ColorMapping {
@@ -83,7 +113,6 @@ export interface Material {
   price_per_kg_rub: number
   throughput_g_h: number
   description: string
-  vendor: string
   stock_g: number
   in_stock: boolean
   stock_status: 'in_stock' | 'low' | 'out'
@@ -161,6 +190,16 @@ export interface PrinterFit {
   reasons: string[]
 }
 
+export interface FileQuote {
+  file_id: number
+  name: string
+  material: string
+  color: string
+  quantity: number
+  weight_g: number | null
+  price_rub: number
+}
+
 export interface Quote {
   weight_g: number | null
   price_rub: number
@@ -178,6 +217,8 @@ export interface Quote {
   can_place: boolean
   color_map: ColorMapping[]
   multicolor: boolean
+  part_map: FilePartInput[]
+  file_costs: FileQuote[]
 }
 
 export interface OrderDraft {
@@ -192,6 +233,8 @@ export interface OrderDraft {
   printer_id: number | null
   spool_id: number | null
   color_map?: ColorMapping[]
+  file_materials?: FileMaterialInput[]
+  file_parts?: FilePartInput[]
 }
 
 export interface OrderCreatePayload extends OrderDraft {
@@ -221,6 +264,7 @@ export interface OrderSummary {
   decline_reason: string
   color_map: ColorMapping[]
   multicolor: boolean
+  part_map: FilePartInput[]
   created_at: string
   updated_at: string
   user: UserShort

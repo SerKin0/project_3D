@@ -367,7 +367,7 @@ export function Profile() {
                 <span>Комментарий</span>
                 <input
                   className="input"
-                  placeholder="Например: Bestfilament, чёрный, вскрыта"
+                  placeholder="Например: чёрный, вскрыта"
                   value={spoolNote}
                   onChange={(event) => setSpoolNote(event.target.value)}
                 />

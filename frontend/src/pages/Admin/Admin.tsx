@@ -665,7 +665,7 @@ export function Admin() {
             <div>
               <h2>Склад и профили материалов</h2>
               <p>
-                Остаток, производитель, цена за килограмм и параметры как в профиле филамента
+                Остаток, цена за килограмм и параметры как в профиле филамента
                 OrcaSlicer.
               </p>
             </div>
@@ -853,7 +853,6 @@ function MaterialRow({
   const { push } = useToast()
   const [stock, setStock] = useState(String(material.stock_g))
   const [price, setPrice] = useState(String(material.price_per_kg_rub))
-  const [vendor, setVendor] = useState(material.vendor)
   const [nozzle, setNozzle] = useState(material.nozzle_temp_c?.toString() ?? '')
   const [bed, setBed] = useState(material.bed_temp_c?.toString() ?? '')
   const [drying, setDrying] = useState(material.drying)
@@ -862,7 +861,6 @@ function MaterialRow({
   useEffect(() => {
     setStock(String(material.stock_g))
     setPrice(String(material.price_per_kg_rub))
-    setVendor(material.vendor)
     setNozzle(material.nozzle_temp_c?.toString() ?? '')
     setBed(material.bed_temp_c?.toString() ?? '')
     setDrying(material.drying)
@@ -874,7 +872,6 @@ function MaterialRow({
       const updated = await materialsApi.update(material.code, {
         stock_g: Number(stock) || 0,
         price_per_kg_rub: Number(price) || 1,
-        vendor,
         nozzle_temp_c: nozzle === '' ? null : Number(nozzle),
         bed_temp_c: bed === '' ? null : Number(bed),
         drying,
@@ -907,10 +904,6 @@ function MaterialRow({
         <label className="field">
           <span>Цена, ₽/кг</span>
           <input className="input input-sm" type="number" min={1} value={price} onChange={(e) => setPrice(e.target.value)} />
-        </label>
-        <label className="field">
-          <span>Производитель</span>
-          <input className="input input-sm" value={vendor} onChange={(e) => setVendor(e.target.value)} />
         </label>
         <label className="field">
           <span>Сопло, °C</span>

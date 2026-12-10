@@ -10,15 +10,17 @@ function dims(bbox: number[]): string {
   return bbox.map((value) => Math.round(value * 10) / 10).join('×')
 }
 
-/** Повторяет серверную проверку: материал + габариты с учётом поворота. */
+/** Повторяет серверную проверку: материалы + габариты с учётом поворота. */
 export function printerFit(
   printer: Printer,
   files: Pick<ModelFile, 'bbox' | 'orig_filename'>[],
-  material: string,
+  materials: string[],
 ): FitResult {
   const reasons: string[] = []
-  const materialOk = printer.materials.includes(material)
-  if (!materialOk) reasons.push(`нет материала ${material}`)
+  const materialOk = materials.every((material) => printer.materials.includes(material))
+  for (const material of materials) {
+    if (!printer.materials.includes(material)) reasons.push(`нет материала ${material}`)
+  }
 
   let sizeOk = true
   for (const file of files) {

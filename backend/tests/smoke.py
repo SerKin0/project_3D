@@ -283,8 +283,8 @@ with TestClient(app) as client:
     print("  roles:", student["user"]["roles"])
 
     catalog = check(client.get("/api/materials"), label="materials")
-    print("  materials:", [(m["code"], m["stock_g"], m["vendor"]) for m in catalog["materials"]])
-    assert catalog["materials"][0]["vendor"], catalog
+    print("  materials:", [(m["code"], m["stock_g"]) for m in catalog["materials"]])
+    assert catalog["materials"][0]["stock_g"] >= 0, catalog
 
     check(client.get("/api/modelers"), label="modelers (empty ok)")
 
@@ -371,14 +371,14 @@ with TestClient(app) as client:
     added_color = check(
         client.post(
             "/api/workshop/materials",
-            json={"material": "PLA", "color_code": "green"},
+            json={"material": "PLA", "color_code": "beige_light"},
         ),
         201,
         "add library color",
     )
     palette_catalog = check(client.get("/api/materials"), label="catalog with palette")
     palette = {color["code"] for color in palette_catalog["palettes"]["PLA"]}
-    assert "green" in palette, palette
+    assert "beige_light" in palette, palette
     check(
         client.post(
             "/api/orders/quote",
@@ -701,7 +701,7 @@ with TestClient(app) as client:
 
     multi_id = multi["id"]
     multi_map = [
-        {"file_id": multi_id, "hex": "#D64545", "color": "red"},
+        {"file_id": multi_id, "hex": "#D64545", "color": "black"},
         {"file_id": multi_id, "hex": "#f1f1ec", "color": "white"},
     ]
     quote_multi = check(
@@ -710,7 +710,7 @@ with TestClient(app) as client:
             json={
                 "file_ids": [multi_id],
                 "material": "PLA",
-                "color": "red",
+                "color": "black",
                 "color_map": multi_map,
             },
         ),
@@ -762,7 +762,7 @@ with TestClient(app) as client:
     )
     assert multi_order["multicolor"] is True and len(multi_order["color_map"]) == 2, multi_order
     assert multi_order["color_map"][0]["hex"] == "#d64545", multi_order
-    assert multi_order["color"] == "red", multi_order
+    assert multi_order["color"] == "black", multi_order
     multi_archive = client.get(f"/api/orders/{multi_order['id']}/archive")
     check(multi_archive, label="multicolor archive")
     with zipfile.ZipFile(io.BytesIO(multi_archive.content)) as zf:

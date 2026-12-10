@@ -139,7 +139,7 @@ API
      - Назначение
    * - ``GET /materials``
      - публично
-     - каталог, остатки, производители, общая палитра ``palettes``.
+     - каталог, остатки и общая палитра ``palettes``.
    * - ``GET /workshop/materials``
      - печатник/админ
      - личная библиотека «тип + цвет» печатника.
@@ -151,7 +151,7 @@ API
      - убрать цвет из своей библиотеки.
    * - ``PATCH /admin/materials/{code}``
      - админ
-     - остаток, цена, производитель, температуры, сушка.
+     - остаток, цена, температуры, сушка.
    * - ``POST /admin/materials/{code}/stock``
      - админ
      - быстрая корректировка ``delta_g``.
@@ -269,7 +269,7 @@ API
 
 .. code-block:: json
 
-   {"material": "PLA", "weight_g": 1000, "mode": "exchange", "note": "Bestfilament, чёрный"}
+   {"material": "PLA", "weight_g": 1000, "mode": "exchange", "note": "чёрный"}
 
 ``mode``:
 

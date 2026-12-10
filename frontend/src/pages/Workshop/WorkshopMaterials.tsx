@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { formatApiError, materialsApi, printerMaterialsApi } from '../../api/client'
-import { FALLBACK_CATALOG } from '../../data/materials'
+import { FALLBACK_CATALOG, AVAILABLE_PALETTE } from '../../data/materials'
 import { plural } from '../../data/labels'
 import type {
   ColorOption,
@@ -82,8 +82,11 @@ function MaterialSheet({
     const initial = initialMaterial
       ? materials.find((material) => material.code === initialMaterial)
       : null
-    setSelected(initial ?? null)
-    setStep(initial ? 2 : 1)
+    const allowed = Boolean(
+      initial && (palettes[initial.code]?.length || AVAILABLE_PALETTE[initial.code]),
+    )
+    setSelected(allowed && initial ? initial : null)
+    setStep(allowed ? 2 : 1)
     const timer = window.setTimeout(() => closeRef.current?.focus(), 50)
     return () => window.clearTimeout(timer)
   }, [open, initialMaterial, materials])
@@ -123,6 +126,7 @@ function MaterialSheet({
   const groups = useMemo(() => {
     const map = new Map<string, { code: string; label: string; items: Material[] }>()
     for (const material of materials) {
+      if (!(palettes[material.code]?.length ?? 0) && !AVAILABLE_PALETTE[material.code]) continue
       const code = material.group || 'other'
       const group = map.get(code) ?? {
         code,
@@ -133,7 +137,7 @@ function MaterialSheet({
       map.set(code, group)
     }
     return [...map.values()]
-  }, [materials])
+  }, [materials, palettes])
 
   const ownedCounts = useMemo(() => {
     const result = new Map<string, number>()
@@ -158,6 +162,11 @@ function MaterialSheet({
   const sharedByCode = new Map(
     (selected ? palettes[selected.code] ?? [] : []).map((color) => [color.code, color]),
   )
+  const paletteColors = selected
+    ? palettes[selected.code]?.length
+      ? palettes[selected.code]
+      : colors.filter((color) => AVAILABLE_PALETTE[selected.code]?.includes(color.code))
+    : colors
 
   return createPortal(
     <div className="inv-sheet-backdrop" onClick={onClose}>
@@ -259,10 +268,10 @@ function MaterialSheet({
                   <strong>Палитра мастерской</strong>
                   <span>Нажмите на цвет, он сразу появится в наличии</span>
                 </div>
-                <span className="inv-palette-count">{colors.length} цветов</span>
+                <span className="inv-palette-count">{paletteColors.length} цветов</span>
               </div>
               <div className="inv-palette-grid">
-                {colors.map((color) => {
+                {paletteColors.map((color) => {
                   const owned = selectedCodes.has(color.code)
                   const shared = sharedByCode.get(color.code)
                   const busy = savingColor === color.code
@@ -329,7 +338,11 @@ export function WorkshopMaterials() {
     setError('')
     try {
       const library = await printerMaterialsApi.list()
-      setItems(library.items)
+      setItems(
+        library.items.filter((item) =>
+          AVAILABLE_PALETTE[item.material]?.includes(item.color_code),
+        ),
+      )
     } catch (failure) {
       setError(formatApiError(failure))
     } finally {

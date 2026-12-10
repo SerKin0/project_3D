@@ -30,7 +30,7 @@ _UNSET = object()
 DECLINE_REASONS: dict[str, str] = {
     "too_large": "Модель не проходит по габаритам принтера",
     "too_complex": "Слишком сложная модель или много поддержек",
-    "material_missing": "Нет нужного материала в наличии",
+    "material_missing": "Нет нужного материала",
     "queue_full": "Нет свободного времени в очереди",
     "equipment": "Принтер неисправен или на обслуживании",
     "other": "Другая причина",
@@ -111,7 +111,6 @@ def _file_color_hexes(file: StoredFile) -> set[str]:
 
 def _resolve_color_map(files: list[StoredFile], entries: list) -> list[dict]:
     by_id = {file.id: file for file in files}
-    color_codes = {item["code"] for item in pricing.COLORS}
     result: list[dict] = []
     seen: set[tuple[int, str]] = set()
     for entry in entries:
@@ -124,8 +123,6 @@ def _resolve_color_map(files: list[StoredFile], entries: list) -> list[dict]:
         if hex_value not in _file_color_hexes(file):
             raise OrderError(f"В файле «{file.orig_filename}» нет цвета {hex_value}", 422)
         color = entry.color.strip().lower()
-        if color not in color_codes:
-            raise OrderError("Неизвестный цвет в раскладке", 422)
         key = (file.id, hex_value)
         if key in seen:
             continue
@@ -134,33 +131,198 @@ def _resolve_color_map(files: list[StoredFile], entries: list) -> list[dict]:
     return result
 
 
+async def _resolve_file_materials(
+    db: AsyncSession,
+    files: list[StoredFile],
+    payload: OrderDraftIn,
+    *,
+    own_material: bool = False,
+) -> dict[int, dict[str, str]]:
+    """Материал и цвет для каждой модели: из ``file_materials`` или дефолт заказа."""
+    by_id = {file.id: file for file in files}
+    result: dict[int, dict[str, str]] = {}
+    for item in payload.file_materials:
+        file = by_id.get(item.file_id)
+        if file is None:
+            raise OrderError("Материал модели относится к файлу, которого нет в заявке", 422)
+        material = item.material.strip().upper()
+        color = item.color.strip().lower()
+        if material not in pricing.MATERIALS:
+            raise OrderError(f"Неизвестный материал «{item.material}»", 422)
+        if not own_material and not await materials_service.color_available(db, material, color):
+            raise OrderError(
+                f"Цвет «{pricing.color_label(color)}» для {pricing.material_label(material)} "
+                "не заявлен в палитре мастерской",
+                422,
+            )
+        result[file.id] = {"material": material, "color": color}
+
+    default_material = payload.material.strip().upper()
+    default_color = payload.color.strip().lower()
+    if default_material not in pricing.MATERIALS:
+        raise OrderError(f"Неизвестный материал «{payload.material}»", 422)
+    if not own_material and not await materials_service.color_available(
+        db, default_material, default_color
+    ):
+        raise OrderError(
+            f"Цвет «{pricing.color_label(default_color)}» для "
+            f"{pricing.material_label(default_material)} не заявлен в палитре мастерской",
+            422,
+        )
+    for file in files:
+        if file.id not in result:
+            result[file.id] = {"material": default_material, "color": default_color}
+    return result
+
+
 async def _ensure_colors_available(
-    db: AsyncSession, material: str, colors: set[str], *, own_material: bool
+    db: AsyncSession,
+    assignments: dict[int, dict[str, str]],
+    color_map: list[dict],
+    *,
+    own_material: bool,
 ) -> None:
     if own_material:
         return
-    for color in sorted(colors):
-        if await materials_service.color_available(db, material, color):
+    for assignment in assignments.values():
+        if not await materials_service.color_available(
+            db, assignment["material"], assignment["color"]
+        ):
+            raise OrderError(
+                f"Цвет «{pricing.color_label(assignment['color'])}» для "
+                f"{pricing.material_label(assignment['material'])} не заявлен в палитре мастерской",
+                422,
+            )
+    for item in color_map:
+        assignment = assignments[item["file_id"]]
+        if not await materials_service.color_available(
+            db, assignment["material"], item["color"]
+        ):
+            raise OrderError(
+                f"Цвет «{pricing.color_label(item['color'])}» для "
+                f"{pricing.material_label(assignment['material'])} не заявлен в палитре мастерской",
+                422,
+            )
+
+
+def _order_materials(files: list[StoredFile], assignments: dict[int, dict[str, str]]) -> set[str]:
+    return {assignments[file.id]["material"] for file in files}
+
+
+def _file_parts(file: StoredFile) -> list[dict]:
+    parts = file.parts if isinstance(file.parts, list) else []
+    return [part for part in parts if isinstance(part, dict) and part.get("id")]
+
+
+def _requested_quantity(payload: OrderDraftIn, file_id: int) -> int:
+    if payload.quantities:
+        for raw_id, value in zip(payload.file_ids, payload.quantities):
+            if int(raw_id) == file_id:
+                return max(1, min(50, int(value)))
+    return max(1, min(50, int(payload.quantity)))
+
+
+def _part_volume(file: StoredFile, part_id: str) -> float | None:
+    for part in _file_parts(file):
+        if str(part.get("id")) != part_id:
             continue
-        label = pricing.color_label(color)
-        material_label = pricing.material_label(material)
-        raise OrderError(
-            f"Цвет «{label}» для {material_label} не заявлен в палитре мастерской. "
-            "Выберите цвет из доступных: так заказ не придётся отменять.",
-            422,
+        value = part.get("volume_mm3")
+        if isinstance(value, (int, float)) and float(value) > 0:
+            return float(value)
+        return None
+    return None
+
+
+async def _resolve_file_parts(
+    db: AsyncSession,
+    files: list[StoredFile],
+    payload: OrderDraftIn,
+    assignments: dict[int, dict[str, str]],
+    *,
+    own_material: bool = False,
+) -> list[dict]:
+    """Выбранные детали 3MF. Файл без явного выбора печатается целиком по деталям."""
+    by_id = {file.id: file for file in files}
+    grouped: dict[int, list[dict]] = {}
+    seen: set[tuple[int, str]] = set()
+    seen_files: set[int] = set()
+
+    for entry in payload.file_parts:
+        file = by_id.get(entry.file_id)
+        if file is None:
+            raise OrderError("Деталь относится к файлу, которого нет в заявке", 422)
+        parts = _file_parts(file)
+        if not parts:
+            raise OrderError(f"У файла «{file.orig_filename}» нет деталей", 422)
+        known = {str(part["id"]): part for part in parts}
+        part = known.get(entry.part_id)
+        if part is None:
+            raise OrderError(f"Деталь «{entry.part_id}» не найдена в «{file.orig_filename}»", 422)
+        seen_files.add(file.id)
+        if not entry.enabled:
+            continue
+        material = entry.material.strip().upper()
+        color = entry.color.strip().lower()
+        if material not in pricing.MATERIALS:
+            raise OrderError(f"Неизвестный материал «{entry.material}»", 422)
+        if not own_material and not await materials_service.color_available(db, material, color):
+            raise OrderError(
+                f"Цвет «{pricing.color_label(color)}» для {pricing.material_label(material)} "
+                "не заявлен в палитре мастерской",
+                422,
+            )
+        key = (file.id, entry.part_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        grouped.setdefault(file.id, []).append(
+            {
+                "file_id": file.id,
+                "part_id": entry.part_id,
+                "name": str(part.get("name") or ""),
+                "material": material,
+                "color": color,
+                "quantity": max(1, min(50, int(entry.quantity))),
+            }
         )
+
+    for file in files:
+        if file.id in seen_files:
+            continue
+        parts = _file_parts(file)
+        if not parts:
+            continue
+        assignment = assignments[file.id]
+        quantity = _requested_quantity(payload, file.id)
+        for part in parts:
+            grouped.setdefault(file.id, []).append(
+                {
+                    "file_id": file.id,
+                    "part_id": str(part["id"]),
+                    "name": str(part.get("name") or ""),
+                    "material": assignment["material"],
+                    "color": assignment["color"],
+                    "quantity": quantity,
+                }
+            )
+
+    result: list[dict] = []
+    for file in files:
+        result.extend(grouped.get(file.id, []))
+    return result
 
 
 def printer_fits(
-    printers: list[Printer], files: list[StoredFile], material: str
+    printers: list[Printer], files: list[StoredFile], materials: set[str]
 ) -> list[dict]:
     """Для каждой карточки принтера: подходит ли материал и габариты."""
     result = []
     for printer in printers:
         reasons: list[str] = []
-        material_ok = material in (printer.materials or [])
-        if not material_ok:
-            reasons.append(f"Нет материала {pricing.material_label(material)}")
+        for material in sorted(materials):
+            if material not in (printer.materials or []):
+                reasons.append(f"Нет материала {pricing.material_label(material)}")
+        material_ok = all(material in (printer.materials or []) for material in materials)
         size_ok = True
         for file in files:
             if file.bbox and not _fits(file.bbox, printer):
@@ -180,11 +342,11 @@ def printer_fits(
 def _fit_warnings(
     printers: list[Printer],
     files: list[StoredFile],
-    material: str,
+    materials: set[str],
     printer_id: int | None,
 ) -> list[str]:
     warnings: list[str] = []
-    fits = {item["id"]: item for item in printer_fits(printers, files, material)}
+    fits = {item["id"]: item for item in printer_fits(printers, files, materials)}
 
     if printer_id is not None:
         selected = next((printer for printer in printers if printer.id == printer_id), None)
@@ -195,11 +357,12 @@ def _fit_warnings(
             for reason in info["reasons"]:
                 warnings.append(f"«{selected.name}»: {reason}.")
     else:
-        capable = [printer for printer in printers if material in (printer.materials or [])]
+        capable = [printer for printer in printers if all(m in (printer.materials or []) for m in materials)]
         if not printers:
             warnings.append("Парк принтеров не настроен: оператор подберёт оборудование.")
         elif not capable:
-            warnings.append(f"Сейчас нет активного принтера с материалом {material}.")
+            labels = ", ".join(sorted(pricing.material_label(m) for m in materials))
+            warnings.append(f"Сейчас нет активного принтера с материалом {labels}.")
         else:
             for file in files:
                 if file.bbox and not any(_fits(file.bbox, printer) for printer in capable):
@@ -245,57 +408,114 @@ async def build_quote(
     if files is None:
         files = await load_files(db, user, payload.file_ids, require=False)
 
-    prices = await materials_service.price_map(db)
     own_material = payload.spool_id is not None
-    color_map = _resolve_color_map(files, payload.color_map) if payload.color_map else []
-
-    color_codes = {item["code"] for item in pricing.COLORS}
-    primary_color = color_map[0]["color"] if color_map else payload.color
-    if primary_color not in color_codes:
-        raise OrderError("Неизвестный цвет", 422)
-
-    # Своя катушка снимает ограничение палитры: цвет задаёт заказчик.
-    requested_colors = {primary_color} | {item["color"] for item in color_map}
-    await _ensure_colors_available(
-        db, payload.material, requested_colors, own_material=own_material
+    assignments = await _resolve_file_materials(
+        db, files, payload, own_material=own_material
     )
+    color_map = _resolve_color_map(files, payload.color_map) if payload.color_map else []
+    await _ensure_colors_available(db, assignments, color_map, own_material=own_material)
+    part_map = await _resolve_file_parts(
+        db, files, payload, assignments, own_material=own_material
+    )
+
+    part_file_ids = {file.id for file in files if _file_parts(file)}
+    materials = {part["material"] for part in part_map}
+    for file in files:
+        if file.id not in part_file_ids:
+            materials.add(assignments[file.id]["material"])
+    if own_material and len(materials) > 1:
+        raise OrderError("Своя катушка применима только к заказу из одного материала", 422)
 
     quantities_by_id: dict[int, int] = {}
     if payload.quantities:
         for file_id, value in zip(payload.file_ids, payload.quantities):
             quantities_by_id.setdefault(int(file_id), max(1, min(50, int(value))))
-    resolved_quantities = (
-        [quantities_by_id.get(file.id, payload.quantity) for file in files]
-        if payload.quantities
-        else None
-    )
 
+    files_by_id = {file.id: file for file in files}
+    units = []
+    for part in part_map:
+        file = files_by_id.get(part["file_id"])
+        if file is None:
+            continue
+        units.append(
+            {
+                "file_id": file.id,
+                "part_id": part["part_id"],
+                "volume_mm3": _part_volume(file, part["part_id"]),
+                "material": part["material"],
+                "quantity": part["quantity"],
+            }
+        )
+    for file in files:
+        if file.id in part_file_ids:
+            continue
+        quantity = quantities_by_id.get(file.id, payload.quantity)
+        assignment = assignments[file.id]
+        units.append(
+            {
+                "file_id": file.id,
+                "part_id": None,
+                "volume_mm3": file.volume_mm3,
+                "material": assignment["material"],
+                "quantity": max(1, min(50, int(quantity))),
+            }
+        )
+
+    file_quantities: list[int] = [
+        max(1, min(50, int(quantities_by_id.get(file.id, payload.quantity)))) for file in files
+    ]
+
+    prices = await materials_service.price_map(db)
     try:
         base = pricing.compute_quote(
-            [file.volume_mm3 for file in files],
-            payload.material,
+            units,
             payload.quality,
             payload.infill_pct,
-            payload.quantity,
             payload.postprocessing,
-            price_per_kg_rub=prices.get(payload.material),
             own_material=own_material,
-            quantities=resolved_quantities,
+            price_per_kg=prices,
         )
     except ValueError as error:
         raise OrderError(str(error), 422) from error
 
+    file_costs: list[dict] = []
+    for file in files:
+        indexes = [index for index, unit in enumerate(units) if unit["file_id"] == file.id]
+        weight = 0.0
+        price = 0
+        known_weight = True
+        for index in indexes:
+            item = base["items"][index]
+            if item["weight_g"] is None:
+                known_weight = False
+            else:
+                weight += float(item["weight_g"])
+            price += int(item["price_rub"])
+        assignment = assignments[file.id]
+        file_costs.append(
+            {
+                "file_id": file.id,
+                "name": file.orig_filename,
+                "material": assignment["material"],
+                "color": assignment["color"],
+                "quantity": max(
+                    1, min(50, int(quantities_by_id.get(file.id, payload.quantity)))
+                ),
+                "weight_g": round(weight, 1) if known_weight and indexes else None,
+                "price_rub": price,
+            }
+        )
+
     printers = await _active_printers(db)
-    fits = printer_fits(printers, files, payload.material)
+    fits = printer_fits(printers, files, materials)
 
     warnings = list(base["warnings"])
-    warnings.extend(_fit_warnings(printers, files, payload.material, payload.printer_id))
+    if files and not units:
+        warnings = [item for item in warnings if "Не прикреплено" not in item]
+        warnings.insert(0, "Все детали исключены из печати: отметьте хотя бы одну.")
+    warnings.extend(_fit_warnings(printers, files, materials, payload.printer_id))
 
     multicolor_files = [file for file in files if file.multicolor]
-    if multicolor_files and not color_map:
-        warnings.append(
-            "В 3MF несколько цветов: распределите их по пластику или уточните у печатника."
-        )
     if len(color_map) > 1:
         warnings.append("Многоцветная печать: печатник может добавить время на смену цвета.")
     if color_map:
@@ -304,15 +524,29 @@ async def build_quote(
             if len(mapped) < len(_file_color_hexes(file)):
                 warnings.append(f"«{file.orig_filename}»: распределены не все цвета модели.")
                 break
+    for file in files:
+        if file.plates and file.plates > 1:
+            warnings.append(f"«{file.orig_filename}»: {file.plates} столов, печать несколькими партиями.")
+        parts = _file_parts(file)
+        if not parts:
+            continue
+        selected = [part for part in part_map if part["file_id"] == file.id]
+        if not selected:
+            warnings.append(f"«{file.orig_filename}»: все детали исключены из печати.")
+        elif len(selected) < len(parts):
+            warnings.append(
+                f"«{file.orig_filename}»: напечатать {len(selected)} из {len(parts)} деталей."
+            )
 
     spool: Spool | None = None
+    spool_material = next(iter(materials)) if materials else payload.material
     if payload.spool_id is not None:
         if base["weight_g"] is None:
             warnings.append("Вес пока неизвестен: катушку нельзя зарезервировать до анализа модели.")
         else:
             try:
                 spool = await spools_service.get_for_order(
-                    db, user, payload.spool_id, payload.material, float(base["weight_g"])
+                    db, user, payload.spool_id, spool_material, float(base["weight_g"])
                 )
             except spools_service.SpoolError as error:
                 raise OrderError(error.message, error.status_code) from error
@@ -322,12 +556,6 @@ async def build_quote(
         own_material=own_material,
         spool_ok=spool is not None,
     )
-
-    material = await materials_service.get_material(db, payload.material)
-    if material and material["stock_g"] <= 0 and not own_material:
-        warnings.append(
-            f"{pricing.material_label(payload.material)} сейчас нет на складе: оператор подтвердит наличие или срок."
-        )
 
     return {
         "weight_g": base["weight_g"],
@@ -350,6 +578,9 @@ async def build_quote(
         "can_place": bool(files),
         "color_map": color_map,
         "multicolor": len(color_map) > 1,
+        "part_map": part_map,
+        "file_costs": file_costs,
+        "file_quantities": file_quantities,
     }
 
 
@@ -359,6 +590,16 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
 
     files = await load_files(db, user, payload.file_ids, require=True)
     quote = await build_quote(db, user, payload, files=files)
+    assignments = await _resolve_file_materials(
+        db, files, payload, own_material=payload.spool_id is not None
+    )
+    part_map = await _resolve_file_parts(
+        db, files, payload, assignments, own_material=payload.spool_id is not None
+    )
+    part_file_ids = {file.id for file in files if _file_parts(file)}
+    has_whole_files = any(file.id not in part_file_ids for file in files)
+    if part_file_ids and not part_map and not has_whole_files:
+        raise OrderError("Все детали исключены из печати: отметьте хотя бы одну.", 422)
     if payload.spool_id is not None and quote["weight_g"] is None:
         raise OrderError(
             "Не удалось определить вес модели: катушку нельзя применить. "
@@ -371,27 +612,43 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
         stem = Path(files[0].orig_filename).stem
         title = stem if len(files) == 1 else f"{stem} и ещё {len(files) - 1}"
 
+    part_file_ids = {file.id for file in files if _file_parts(file)}
+    materials = {part["material"] for part in part_map}
+    for file in files:
+        if file.id not in part_file_ids:
+            materials.add(assignments[file.id]["material"])
     spool: Spool | None = None
+    spool_material = next(iter(materials)) if materials else payload.material
     if payload.spool_id is not None and quote["weight_g"] is not None:
         try:
             spool = await spools_service.get_for_order(
-                db, user, payload.spool_id, payload.material, float(quote["weight_g"])
+                db, user, payload.spool_id, spool_material, float(quote["weight_g"])
             )
         except spools_service.SpoolError as error:
             raise OrderError(error.message, error.status_code) from error
         await spools_service.reserve_for_order(db, spool, float(quote["weight_g"]))
 
+    primary = (
+        {"material": part_map[0]["material"], "color": part_map[0]["color"]}
+        if part_map
+        else assignments[files[0].id]
+    )
+    summary_color = quote["color_map"][0]["color"] if quote["color_map"] else primary["color"]
+
+    per_file_quantities = quote.get("file_quantities") or [quote["quantity"]] * len(files)
+    order_quantity = max(1, sum(max(1, int(value)) for value in per_file_quantities))
     order = Order(
         user_id=user.id,
         printer_id=payload.printer_id,
         title=title[:255],
         comment=payload.comment.strip()[:4000],
-        material=payload.material,
-        color=quote["color_map"][0]["color"] if quote["color_map"] else payload.color,
+        material=primary["material"],
+        color=summary_color,
         color_map=quote["color_map"],
+        part_map=part_map,
         quality=payload.quality,
         infill_pct=quote["infill_pct"],
-        quantity=quote["quantity"],
+        quantity=order_quantity,
         postprocessing=quote["postprocessing"],
         status=Order.STATUS_NEW,
         billing=quote["billing"],
@@ -404,10 +661,25 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
     db.add(order)
     await db.flush()
 
-    per_file_quantities = quote.get("quantities") or [quote["quantity"]] * len(files)
     for file, file_quantity in zip(files, per_file_quantities):
+        assignment = assignments[file.id]
+        selected_parts = [part for part in part_map if part["file_id"] == file.id]
         file.order_id = order.id
         file.quantity = max(1, int(file_quantity))
+        if selected_parts:
+            file.material = selected_parts[0]["material"]
+            mapped_color = next(
+                (
+                    entry["color"]
+                    for entry in quote["color_map"]
+                    if entry["file_id"] == file.id
+                ),
+                None,
+            )
+            file.color = mapped_color or selected_parts[0]["color"]
+        else:
+            file.material = assignment["material"]
+            file.color = assignment["color"]
 
     note = "Заявка создана"
     if spool is not None:
@@ -582,12 +854,18 @@ def _ensure_workshop(actor: User) -> None:
         raise OrderError("Доступно только печатникам и администраторам", 403)
 
 
+def _order_file_materials(order: Order) -> set[str]:
+    return {file.material for file in order.files if file.material}
+
+
 async def _ensure_printer_fits(db: AsyncSession, order: Order, printer: Printer) -> None:
-    if order.material not in (printer.materials or []):
-        raise OrderError(
-            f"«{printer.name}» не заявлен для {pricing.material_label(order.material)}",
-            409,
-        )
+    materials = _order_file_materials(order)
+    for material in sorted(materials):
+        if material not in (printer.materials or []):
+            raise OrderError(
+                f"«{printer.name}» не заявлен для {pricing.material_label(material)}",
+                409,
+            )
     for file in order.files:
         if file.bbox and not _fits(file.bbox, printer):
             raise OrderError(

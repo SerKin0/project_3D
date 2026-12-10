@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { materialsApi, modelersApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
-import { FALLBACK_CATALOG } from '../../data/materials'
+import { FALLBACK_CATALOG, AVAILABLE_PALETTE } from '../../data/materials'
 import { formatNumber, formatRub } from '../../data/labels'
 import type { MaterialsCatalog, Modeler } from '../../types'
 import {
@@ -24,7 +24,7 @@ const STOCK_LABELS: Record<string, string> = {
   out: 'нет',
 }
 
-const FEATURED_CODES = ['PLA', 'PETG', 'ABS', 'TPU', 'SILK_PLA', 'PLA_CF', 'PA', 'ASA']
+const FEATURED_CODES = ['PLA', 'PETG', 'ASA', 'TPU']
 
 export function Landing() {
   const { me } = useAuth()
@@ -44,9 +44,13 @@ export function Landing() {
   }, [])
 
   const cta = me ? '/order/new' : '/login'
-  const inStock = useMemo(
-    () => catalog.materials.filter((material) => material.in_stock).length,
+  const availableMaterials = useMemo(
+    () => catalog.materials.filter((material) => AVAILABLE_PALETTE[material.code]),
     [catalog.materials],
+  )
+  const inStock = useMemo(
+    () => availableMaterials.filter((material) => material.in_stock).length,
+    [availableMaterials],
   )
   const topModelers = modelers.slice(0, 3)
   const featuredMaterials = useMemo(
@@ -140,8 +144,8 @@ export function Landing() {
           <span>формата файлов: STL, OBJ, 3MF</span>
         </div>
         <div>
-          <strong>{catalogReady ? `${inStock}/${catalog.materials.length}` : 'н/д'}</strong>
-          <span>материалов в наличии</span>
+          <strong>{catalogReady ? `${inStock}/${availableMaterials.length}` : 'н/д'}</strong>
+          <span>материалов на выбор</span>
         </div>
         <div>
           <strong>0 ₽</strong>
@@ -172,7 +176,7 @@ export function Landing() {
                 <div className="l-material-name">
                   <strong>{material.label}</strong>
                   <small>
-                    {material.vendor} · {formatRub(material.price_per_kg_rub)}/кг
+                    {formatRub(material.price_per_kg_rub)}/кг
                   </small>
                 </div>
                 <div className="l-material-right">

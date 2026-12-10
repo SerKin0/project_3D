@@ -12,20 +12,22 @@ import {
   formatWeight,
   plural,
 } from '../../data/labels'
-import { FALLBACK_CATALOG } from '../../data/materials'
+import { FALLBACK_CATALOG, AVAILABLE_PALETTE, availablePalette } from '../../data/materials'
 import { printerFit, printerSizeLabel } from '../../data/printers'
 import type {
-  ColorMapping,
   ColorOption,
+  FileMaterialInput,
+  FilePartInput,
   MaterialsCatalog,
   ModelFile,
-  PaletteColor,
   Printer,
   PrinterFit,
   Quote,
   Spool,
 } from '../../types'
 import { FileDropzone } from '../../components/file-dropzone/FileDropzone'
+import { DeadlineCalendar } from '../../components/order/DeadlineCalendar'
+import { MaterialPicker } from '../../components/order/MaterialPicker'
 import { FilamentSpool } from '../../components/ui/FilamentSpool'
 import { ModelThumb } from '../../components/model-viewer/ModelThumb'
 import {
@@ -45,11 +47,9 @@ import {
   DropperIcon,
   FileIcon,
   FlexIcon,
-  PaintIcon,
   PrinterIcon,
   SearchIcon,
   ShieldIcon,
-  SlidersIcon,
   SparklesIcon,
   TrashIcon,
   WeightIcon,
@@ -89,53 +89,50 @@ const DEFAULT_FORM: FormState = {
   spool_id: null,
 }
 
-const STOCK_LABELS: Record<string, string> = {
-  in_stock: 'в наличии',
-  low: 'мало',
-  out: 'нет на складе',
-}
+type ModelType = 'decorative' | 'durable' | 'flexible'
 
-type PurposeCode = 'decorative' | 'durable' | 'flexible' | 'custom'
-
-interface PurposePreset {
-  code: Exclude<PurposeCode, 'custom'>
+interface ModelTypePreset {
+  code: ModelType
   label: string
   material: string
-  infill_pct: number
-  quality: string
-  examples: string
   icon: ReactNode
 }
 
-const PURPOSE_PRESETS: PurposePreset[] = [
+const MODEL_TYPES: ModelTypePreset[] = [
   {
     code: 'decorative',
-    label: 'Декоративная',
+    label: 'Декоративный',
     material: 'PLA',
-    infill_pct: 10,
-    quality: 'standard',
-    examples: 'макеты, статуэтки, корпуса без нагрузки',
-    icon: <SparklesIcon size={22} />,
+    icon: <SparklesIcon size={15} />,
   },
   {
     code: 'durable',
-    label: 'Прочная',
+    label: 'Прочный',
     material: 'PETG',
-    infill_pct: 40,
-    quality: 'standard',
-    examples: 'кронштейны, шестерни, несущие детали',
-    icon: <ShieldIcon size={22} />,
+    icon: <ShieldIcon size={15} />,
   },
   {
     code: 'flexible',
-    label: 'Гибкая',
+    label: 'Гибкий',
     material: 'TPU',
-    infill_pct: 15,
-    quality: 'standard',
-    examples: 'уплотнения, демпферы, чехлы',
-    icon: <FlexIcon size={22} />,
+    icon: <FlexIcon size={15} />,
   },
 ]
+
+function typeForMaterial(material: string): ModelType {
+  if (material === 'PETG' || material === 'ASA') return 'durable'
+  if (material === 'TPU') return 'flexible'
+  return 'decorative'
+}
+
+function daysUntil(deadline: string): number | null {
+  if (!deadline) return null
+  const target = new Date(`${deadline}T00:00:00`)
+  if (Number.isNaN(target.getTime())) return null
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  return Math.ceil((target.getTime() - today.getTime()) / 86_400_000)
+}
 
 type Step = 1 | 2 | 3
 
@@ -149,44 +146,18 @@ const ModelViewer = lazy(() =>
   import('../../components/model-viewer/ModelViewer').then((module) => ({ default: module.ModelViewer })),
 )
 
-function todayISO(): string {
-  return new Date().toISOString().slice(0, 10)
-}
-
 async function fetchModelBuffer(fileId: number): Promise<ArrayBuffer> {
   const response = await fetch(filesApi.contentUrl(fileId), { credentials: 'include' })
   if (!response.ok) throw new Error('Не удалось скачать модель')
   return response.arrayBuffer()
 }
 
-function normalizeHex(hex: string): string {
-  return hex.trim().toLowerCase()
+function materialLabel(catalog: MaterialsCatalog, code: string): string {
+  return catalog.materials.find((item) => item.code === code)?.label ?? code
 }
 
-function parseHexColor(hex: string): [number, number, number] | null {
-  const value = hex.trim().replace('#', '')
-  if (value.length !== 6) return null
-  const number = Number.parseInt(value, 16)
-  if (Number.isNaN(number)) return null
-  return [(number >> 16) & 255, (number >> 8) & 255, number & 255]
-}
-
-function nearestColorCode(hex: string, options: ColorOption[]): string {
-  const source = parseHexColor(hex)
-  if (!source || !options.length) return options[0]?.code ?? 'black'
-  let best = options[0]
-  let bestDistance = Infinity
-  for (const option of options) {
-    const target = parseHexColor(option.hex)
-    if (!target) continue
-    const distance =
-      (source[0] - target[0]) ** 2 + (source[1] - target[1]) ** 2 + (source[2] - target[2]) ** 2
-    if (distance < bestDistance) {
-      bestDistance = distance
-      best = option
-    }
-  }
-  return best.code
+function colorLabelOf(catalog: MaterialsCatalog, code: string): string {
+  return catalog.colors.find((item) => item.code === code)?.label ?? code
 }
 
 export function NewOrder() {
@@ -203,18 +174,20 @@ export function NewOrder() {
   const [restored, setRestored] = useState(false)
 
   const [form, setForm] = useState<FormState>(DEFAULT_FORM)
+  const [fileMaterials, setFileMaterials] = useState<
+    Record<number, { material: string; color: string }>
+  >({})
+  const [excludedParts, setExcludedParts] = useState<Record<number, Record<string, boolean>>>({})
+  const [pickerFileId, setPickerFileId] = useState<number | null>(null)
   const [quote, setQuote] = useState<Quote | null>(null)
   const [quoteLoading, setQuoteLoading] = useState(false)
   const [quoteError, setQuoteError] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const [purpose, setPurpose] = useState<PurposeCode>('decorative')
   const [printerQuery, setPrinterQuery] = useState('')
   const [step, setStep] = useState<Step>(1)
   const [quantities, setQuantities] = useState<Record<number, number>>({})
-  const [colorMap, setColorMap] = useState<Record<number, Record<string, string>>>({})
-  const [activeSource, setActiveSource] = useState<{ fileId: number; hex: string } | null>(null)
-  const [pickMode, setPickMode] = useState(false)
+  const [showFileColors, setShowFileColors] = useState<Record<number, boolean>>({})
 
   const previewQueue = useRef<Promise<void>>(Promise.resolve())
   const previewRequested = useRef<Set<number>>(new Set())
@@ -280,147 +253,114 @@ export function NewOrder() {
     () => files.find((file) => file.id === activeId) ?? files[0] ?? null,
     [files, activeId],
   )
+  const pickerFile = useMemo(
+    () => files.find((file) => file.id === pickerFileId) ?? null,
+    [files, pickerFileId],
+  )
 
   const cat = catalog ?? FALLBACK_CATALOG
-  const catalogReady = catalog !== null
 
-  const selectedMaterial = useMemo(
-    () => cat.materials.find((material) => material.code === form.material),
-    [cat, form.material],
+  const paletteFor = useCallback(
+    (material: string) => {
+      const shared = cat.palettes?.[material]
+      if (shared?.length) return shared
+      return availablePalette(cat, material)
+    },
+    [cat],
   )
-  const colorOptions = useMemo(() => {
-    const shared = form.spool_id ? null : cat.palettes?.[form.material]
-    return shared?.length ? shared : cat.colors ?? []
-  }, [cat, form.material, form.spool_id])
-  const selectedColor = useMemo(
-    () =>
-      colorOptions.find((color) => color.code === form.color) ??
-      cat.colors.find((color) => color.code === form.color),
-    [colorOptions, cat.colors, form.color],
+
+  const defaultAssignment = useCallback(
+    (file: ModelFile) => {
+      const material =
+        file.material && AVAILABLE_PALETTE[file.material] ? file.material : 'PLA'
+      const palette = paletteFor(material)
+      const color =
+        file.color && palette.some((item) => item.code === file.color)
+          ? file.color
+          : (palette[0]?.code ?? 'black')
+      return { material, color }
+    },
+    [paletteFor],
   )
+
+  const assignmentFor = useCallback(
+    (file: ModelFile) => fileMaterials[file.id] ?? defaultAssignment(file),
+    [fileMaterials, defaultAssignment],
+  )
+
+  const filePalettes = useMemo(() => {
+    const result: Record<number, ColorOption[]> = {}
+    for (const file of files) result[file.id] = paletteFor(assignmentFor(file).material)
+    return result
+  }, [files, assignmentFor, paletteFor])
+
+  const activeAssignment = activeFile ? assignmentFor(activeFile) : null
+
+  const colorHexFor = useCallback(
+    (assignment: { material: string; color: string } | null) => {
+      if (!assignment) return '#8b929e'
+      return (
+        paletteFor(assignment.material).find((color) => color.code === assignment.color)?.hex ??
+        '#8b929e'
+      )
+    },
+    [paletteFor],
+  )
+
   const selectedQuality = useMemo(
     () => cat.qualities.find((quality) => quality.code === form.quality),
     [cat, form.quality],
   )
-
-  const multicolorFiles = useMemo(() => files.filter((file) => file.multicolor), [files])
+  const selectedPrinter = useMemo(
+    () => printers.find((printer) => printer.id === form.printer_id) ?? null,
+    [printers, form.printer_id],
+  )
+  const deadlineDays = daysUntil(form.deadline)
 
   useEffect(() => {
-    if (!colorOptions.length) return
-    setColorMap((current) => {
+    if (!files.length) return
+    setFileMaterials((current) => {
       let changed = false
-      const next: Record<number, Record<string, string>> = { ...current }
+      const next = { ...current }
+      for (const file of files) {
+        if (next[file.id]) continue
+        next[file.id] = defaultAssignment(file)
+        changed = true
+      }
       for (const key of Object.keys(next)) {
         if (!files.some((file) => file.id === Number(key))) {
           delete next[Number(key)]
           changed = true
         }
       }
-      for (const file of multicolorFiles) {
-        const previous = current[file.id] ?? {}
-        const mapping: Record<string, string> = {}
-        const sourceKeys = (file.colors ?? []).map((color) => normalizeHex(color.hex))
-        for (const hex of sourceKeys) {
-          const existing = previous[hex]
-          if (existing && colorOptions.some((option) => option.code === existing)) {
-            mapping[hex] = existing
-          } else {
-            mapping[hex] = nearestColorCode(hex, colorOptions)
-            changed = true
-          }
-        }
-        const previousKeys = Object.keys(previous)
-        if (
-          previousKeys.length !== sourceKeys.length ||
-          previousKeys.some((key) => !sourceKeys.includes(key))
-        ) {
-          changed = true
-        }
-        next[file.id] = mapping
-      }
       return changed ? next : current
     })
-  }, [multicolorFiles, colorOptions, files])
-
-  const colorPayload = useMemo<ColorMapping[]>(() => {
-    if (form.spool_id) return []
-    const rows: ColorMapping[] = []
-    for (const file of multicolorFiles) {
-      const mapping = colorMap[file.id]
-      if (!mapping) continue
-      for (const [hex, color] of Object.entries(mapping)) {
-        rows.push({ file_id: file.id, hex, color })
-      }
-    }
-    return rows
-  }, [colorMap, form.spool_id, multicolorFiles])
-
-  const viewerColorMap = useMemo(() => {
-    if (!activeFile) return {}
-    const mapping = colorMap[activeFile.id] ?? {}
-    const result: Record<string, string> = {}
-    for (const color of activeFile.colors ?? []) {
-      const hex = normalizeHex(color.hex)
-      const code = mapping[hex] ?? nearestColorCode(hex, colorOptions)
-      const option =
-        colorOptions.find((item) => item.code === code) ??
-        cat.colors.find((item) => item.code === code)
-      if (option) result[hex] = normalizeHex(option.hex)
-    }
-    return result
-  }, [activeFile, colorMap, colorOptions, cat.colors])
-
-  const activeSourceHex =
-    activeFile && activeSource?.fileId === activeFile.id ? activeSource.hex : null
-
-  useEffect(() => {
-    if (!colorPayload.length) return
-    const code = colorPayload[0].color
-    setForm((current) => (current.color === code ? current : { ...current, color: code }))
-  }, [colorPayload])
-
-  useEffect(() => {
-    if (!activeFile || !activeFile.multicolor) {
-      setActiveSource(null)
-      setPickMode(false)
-      return
-    }
-    setActiveSource((current) => (current?.fileId === activeFile.id ? current : null))
-    setPickMode(false)
-  }, [activeFile?.id, activeFile?.multicolor])
-
-  const handlePickColor = useCallback(
-    (hex: string) => {
-      if (!activeFile) return
-      setActiveSource({ fileId: activeFile.id, hex: normalizeHex(hex) })
-      setPickMode(false)
-    },
-    [activeFile],
-  )
-
-  const togglePickMode = useCallback(() => setPickMode((value) => !value), [])
-
-  const updateColorMapping = (fileId: number, hex: string, color: string) => {
-    setColorMap((current) => ({
-      ...current,
-      [fileId]: { ...(current[fileId] ?? {}), [hex]: color },
-    }))
-  }
-
-  useEffect(() => {
-    if (!colorOptions.length) return
-    if (!colorOptions.some((color) => color.code === form.color)) {
-      setForm((current) => ({ ...current, color: colorOptions[0].code }))
-    }
-  }, [colorOptions, form.color])
+  }, [files, defaultAssignment])
 
   const availableSpools = useMemo(
     () => spools.filter((spool) => spool.mode === 'print' && spool.status === 'accepted' && spool.remaining_g > 0),
     [spools],
   )
+  const orderMaterials = useMemo(
+    () => [...new Set(files.map((file) => assignmentFor(file).material))],
+    [files, assignmentFor],
+  )
+  const orderSpools = useMemo(() => {
+    const seen = new Set<string>()
+    const result: { material: string; color: string }[] = []
+    for (const file of files) {
+      const assignment = assignmentFor(file)
+      const key = `${assignment.material}:${assignment.color}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(assignment)
+    }
+    return result
+  }, [files, assignmentFor])
+  const singleMaterial = orderMaterials.length === 1 ? orderMaterials[0] : null
   const compatibleSpools = useMemo(
-    () => availableSpools.filter((spool) => spool.material === form.material),
-    [availableSpools, form.material],
+    () => (singleMaterial ? availableSpools.filter((spool) => spool.material === singleMaterial) : []),
+    [availableSpools, singleMaterial],
   )
   const selectedSpool = useMemo(
     () => availableSpools.find((spool) => spool.id === form.spool_id) ?? null,
@@ -432,6 +372,41 @@ export function NewOrder() {
       setForm((current) => ({ ...current, spool_id: null }))
     }
   }, [compatibleSpools, form.spool_id])
+
+  const fileMaterialsPayload = useMemo<FileMaterialInput[]>(
+    () =>
+      files.map((file) => ({
+        file_id: file.id,
+        ...assignmentFor(file),
+      })),
+    [files, assignmentFor],
+  )
+
+  const filePartsPayload = useMemo<FilePartInput[]>(() => {
+    const rows: FilePartInput[] = []
+    for (const file of files) {
+      if (!file.parts?.length) continue
+      const assignment = assignmentFor(file)
+      const excluded = excludedParts[file.id] ?? {}
+      const quantity = quantities[file.id] ?? 1
+      for (const part of file.parts) {
+        rows.push({
+          file_id: file.id,
+          part_id: part.id,
+          material: assignment.material,
+          color: assignment.color,
+          quantity,
+          enabled: !excluded[part.id],
+        })
+      }
+    }
+    return rows
+  }, [files, assignmentFor, excludedParts, quantities])
+
+  const primaryAssignment = useMemo(
+    () => (files[0] ? assignmentFor(files[0]) : { material: 'PLA', color: 'black' }),
+    [files, assignmentFor],
+  )
 
   useEffect(() => {
     if (!files.length) {
@@ -445,8 +420,8 @@ export function NewOrder() {
       ordersApi
         .quote({
           file_ids: files.map((file) => file.id),
-          material: form.material,
-          color: form.color,
+          material: primaryAssignment.material,
+          color: primaryAssignment.color,
           quality: form.quality,
           infill_pct: form.infill_pct,
           quantity: 1,
@@ -454,7 +429,8 @@ export function NewOrder() {
           postprocessing: form.postprocessing,
           printer_id: form.printer_id,
           spool_id: form.spool_id,
-          color_map: colorPayload,
+          file_materials: fileMaterialsPayload,
+          file_parts: filePartsPayload,
         })
         .then((data) => {
           if (cancelled) return
@@ -473,15 +449,15 @@ export function NewOrder() {
     }
   }, [
     files,
-    form.material,
-    form.color,
+    primaryAssignment,
     form.quality,
     form.infill_pct,
     quantities,
     form.postprocessing,
     form.printer_id,
     form.spool_id,
-    colorPayload,
+    fileMaterialsPayload,
+    filePartsPayload,
   ])
 
   const fitById = useMemo(() => {
@@ -490,7 +466,7 @@ export function NewOrder() {
       for (const fit of quote.printer_fits) map.set(fit.id, fit)
     } else {
       for (const printer of printers) {
-        const local = printerFit(printer, files, form.material)
+        const local = printerFit(printer, files, orderMaterials)
         map.set(printer.id, {
           id: printer.id,
           fits: local.fits,
@@ -500,7 +476,7 @@ export function NewOrder() {
       }
     }
     return map
-  }, [quote, printers, files, form.material])
+  }, [quote, printers, files, orderMaterials])
 
   useEffect(() => {
     if (form.printer_id == null) return
@@ -534,37 +510,31 @@ export function NewOrder() {
   const totalQuantity = files.reduce((sum, file) => sum + fileQuantity(file.id), 0)
 
   const update = <K extends keyof FormState>(key: K, value: FormState[K]) => {
-    if (key === 'material') {
-      const materialCode = String(value)
-      const options = cat.palettes?.[materialCode]?.length
-        ? cat.palettes[materialCode]
-        : cat.colors
-      setForm((current) => ({
-        ...current,
-        material: materialCode,
-        color: options.some((color) => color.code === current.color)
-          ? current.color
-          : options[0]?.code ?? current.color,
-      }))
-      setPurpose('custom')
-      return
-    }
     setForm((current) => ({ ...current, [key]: value }))
-    if (key === 'infill_pct') {
-      setPurpose('custom')
-    }
   }
 
-  const selectPurpose = (code: Exclude<PurposeCode, 'custom'>) => {
-    const preset = PURPOSE_PRESETS.find((item) => item.code === code)
-    if (!preset) return
-    setForm((current) => ({
+  const assignFile = (fileId: number, material: string, color: string) => {
+    setFileMaterials((current) => ({
       ...current,
-      material: preset.material,
-      infill_pct: preset.infill_pct,
-      quality: preset.quality,
+      [fileId]: { material, color },
     }))
-    setPurpose(code)
+  }
+
+  const setFileType = (fileId: number, type: ModelType) => {
+    const preset = MODEL_TYPES.find((item) => item.code === type)
+    if (!preset) return
+    const palette = paletteFor(preset.material)
+    assignFile(fileId, preset.material, palette[0]?.code ?? 'black')
+  }
+
+  const togglePart = (fileId: number, partId: string) => {
+    setExcludedParts((current) => ({
+      ...current,
+      [fileId]: {
+        ...(current[fileId] ?? {}),
+        [partId]: !(current[fileId]?.[partId] ?? false),
+      },
+    }))
   }
 
   const notifyUploadFailure = (taskId: string, file: File, failure: unknown) => {
@@ -645,8 +615,8 @@ export function NewOrder() {
         comment: form.comment.trim(),
         deadline: form.deadline || null,
         quick: false,
-        material: form.material,
-        color: form.color,
+        material: primaryAssignment.material,
+        color: primaryAssignment.color,
         quality: form.quality,
         infill_pct: form.infill_pct,
         quantity: 1,
@@ -654,7 +624,8 @@ export function NewOrder() {
         postprocessing: form.postprocessing,
         printer_id: form.printer_id,
         spool_id: form.spool_id,
-        color_map: colorPayload,
+        file_materials: fileMaterialsPayload,
+        file_parts: filePartsPayload,
       })
       push(`Заявка ${order.number} создана`, 'success')
       navigate(`/orders/${order.id}`, { state: { created: true } })
@@ -703,7 +674,10 @@ export function NewOrder() {
       : 'Оплата напрямую печатнику после согласования'
     : ''
 
-  const canSubmit = !submitting && !quoteLoading && Boolean(quote?.can_place) && !quoteError
+  const hasPrintableSelection = files.every(
+    (file) => !file.parts.length || file.parts.some((part) => !excludedParts[file.id]?.[part.id]),
+  )
+  const canSubmit = !submitting && !quoteLoading && Boolean(quote?.can_place) && !quoteError && hasPrintableSelection
 
   return (
     <div className="page order-page">
@@ -769,113 +743,21 @@ export function NewOrder() {
                 >
                   <ModelViewer
                     file={activeFile}
-                    colorHex={selectedColor?.hex ?? '#8b929e'}
-                    colorMap={activeFile.multicolor ? viewerColorMap : undefined}
-                    pickMode={activeFile.multicolor && pickMode}
-                    activeColor={activeFile.multicolor ? activeSourceHex : null}
-                    onPickColor={activeFile.multicolor ? handlePickColor : undefined}
-                    onTogglePickMode={activeFile.multicolor ? togglePickMode : undefined}
+                    colorHex={colorHexFor(activeAssignment)}
+                    showFileColors={showFileColors[activeFile.id] ?? false}
+                    hiddenParts={
+                      activeFile.parts.length
+                        ? activeFile.parts
+                            .filter((part) => excludedParts[activeFile.id]?.[part.id])
+                            .map((part) => part.index)
+                        : []
+                    }
                     className={activeFile.multicolor ? 'viewer-multicolor' : ''}
                     showHint={false}
                   />
                 </Suspense>
               </section>
-              {activeFile.multicolor ? (
-                <section className="card color-map-card">
-                  <div className="section-head">
-                    <div>
-                      <h2>Цвета модели</h2>
-                      <p>
-                        В файле {activeFile.colors.length}{' '}
-                        {plural(activeFile.colors.length, 'цвет', 'цвета', 'цветов')}. Назначьте пластик
-                        каждому или найдите цвет на модели.
-                      </p>
-                    </div>
-                    <PaintIcon size={22} />
-                  </div>
 
-                  {form.spool_id ? (
-                    <p className="hint">
-                      Своя катушка: печать одним цветом, раскладка по цветам не передаётся.
-                    </p>
-                  ) : (
-                    <>
-                      <div className="color-map-list">
-                        {activeFile.colors.map((color) => {
-                          const hex = normalizeHex(color.hex)
-                          const code =
-                            colorMap[activeFile.id]?.[hex] ?? nearestColorCode(hex, colorOptions)
-                          const target = colorOptions.find((item) => item.code === code)
-                          const grams =
-                            quote?.weight_g && files.length === 1 ? quote.weight_g * color.share : null
-                          const isActive = activeSourceHex === hex
-                          return (
-                            <div
-                              key={hex}
-                              className={`color-map-row${isActive ? ' is-active' : ''}`}
-                            >
-                              <div className="color-map-source">
-                                <span
-                                  className="color-map-dot"
-                                  style={{ background: color.hex }}
-                                  aria-hidden="true"
-                                />
-                                <span className="color-map-name">
-                                  <strong>{color.name || color.hex.toUpperCase()}</strong>
-                                  <small>
-                                    {Math.round(color.share * 100)}% модели
-                                    {grams ? ` · ~${formatWeight(grams)}` : ''}
-                                  </small>
-                                </span>
-                              </div>
-                              <div className="color-map-target">
-                                <label className="color-map-select">
-                                  <span className="sr-only">
-                                    Пластик для цвета {color.name || color.hex}
-                                  </span>
-                                  <select
-                                    className="select select-sm"
-                                    value={code}
-                                    onChange={(event) =>
-                                      updateColorMapping(activeFile.id, hex, event.target.value)
-                                    }
-                                  >
-                                    {colorOptions.map((item) => (
-                                      <option key={item.code} value={item.code}>
-                                        {item.label}
-                                      </option>
-                                    ))}
-                                  </select>
-                                </label>
-                                <span className="color-map-target-dot" aria-hidden="true">
-                                  <FilamentSpool color={target?.hex ?? '#8b929e'} size={22} />
-                                </span>
-                                <button
-                                  type="button"
-                                  className={`icon-btn${isActive && pickMode ? ' is-active' : ''}`}
-                                  onClick={() => {
-                                    setActiveSource({ fileId: activeFile.id, hex })
-                                    setPickMode(true)
-                                  }}
-                                  title="Найти этот цвет на модели"
-                                  aria-label={`Найти цвет ${color.name || color.hex} на модели`}
-                                >
-                                  <DropperIcon size={16} />
-                                </button>
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                      <p className="hint">
-                        {pickMode
-                          ? 'Кликните по детали в модели, чтобы выбрать её цвет.'
-                          : 'Пипетка на строке включает выбор цвета кликом по модели.'}
-                      </p>
-                    </>
-                  )}
-                </section>
-              ) : null}
             </>
             ) : (
               <section className="card viewer-card viewer-empty">
@@ -965,35 +847,6 @@ export function NewOrder() {
                           <CheckIcon size={16} />
                         </span>
                       ) : null}
-                      <div className="stepper file-qty" title="Количество копий">
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setQuantities((current) => ({
-                              ...current,
-                              [file.id]: Math.max(1, (current[file.id] ?? 1) - 1),
-                            }))
-                          }}
-                          aria-label="Меньше копий"
-                        >
-                          −
-                        </button>
-                        <span>{fileQuantity(file.id)}</span>
-                        <button
-                          type="button"
-                          onClick={(event) => {
-                            event.stopPropagation()
-                            setQuantities((current) => ({
-                              ...current,
-                              [file.id]: Math.min(50, (current[file.id] ?? 1) + 1),
-                            }))
-                          }}
-                          aria-label="Больше копий"
-                        >
-                          +
-                        </button>
-                      </div>
                       <button
                         type="button"
                         className="icon-btn"
@@ -1005,6 +858,122 @@ export function NewOrder() {
                       >
                         <TrashIcon size={17} />
                       </button>
+                      <div className="file-controls">
+                        <div className="file-type-row">
+                          {MODEL_TYPES.map((item) => (
+                            <button
+                              key={item.code}
+                              type="button"
+                              className={`file-type${
+                                typeForMaterial(assignmentFor(file).material) === item.code
+                                  ? ' is-selected'
+                                  : ''
+                              }`}
+                              onClick={() => setFileType(file.id, item.code)}
+                            >
+                              {item.icon}
+                              {item.label}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="file-color-row">
+                          {(filePalettes[file.id] ?? []).map((color) => (
+                            <button
+                              key={color.code}
+                              type="button"
+                              className={`file-color${
+                                assignmentFor(file).color === color.code ? ' is-selected' : ''
+                              }`}
+                              title={color.label}
+                              aria-label={color.label}
+                              aria-pressed={assignmentFor(file).color === color.code}
+                              onClick={() =>
+                                assignFile(file.id, assignmentFor(file).material, color.code)
+                              }
+                            >
+                              <FilamentSpool color={color.hex} size={22} />
+                            </button>
+                          ))}
+                          <div className="stepper file-qty" title="Количество копий">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuantities((current) => ({
+                                  ...current,
+                                  [file.id]: Math.max(1, (current[file.id] ?? 1) - 1),
+                                }))
+                              }
+                              aria-label="Меньше копий"
+                            >
+                              −
+                            </button>
+                            <span>{fileQuantity(file.id)}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setQuantities((current) => ({
+                                  ...current,
+                                  [file.id]: Math.min(50, (current[file.id] ?? 1) + 1),
+                                }))
+                              }
+                              aria-label="Больше копий"
+                            >
+                              +
+                            </button>
+                          </div>
+                        </div>
+                        {file.ext === '.3mf' && file.colors.length > 1 ? (
+                          <label className="file-show-colors">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(showFileColors[file.id])}
+                              onChange={() =>
+                                setShowFileColors((current) => ({
+                                  ...current,
+                                  [file.id]: !current[file.id],
+                                }))
+                              }
+                            />
+                            Посмотреть цвет в файле
+                          </label>
+                        ) : null}
+                      </div>
+                      {file.parts.length ? (
+                        <div className="file-parts">
+                          <div className="file-parts-head">
+                            <strong>Детали файла</strong>
+                            <span>
+                              {file.parts.length - file.parts.filter((part) => excludedParts[file.id]?.[part.id]).length}{' '}
+                              из {file.parts.length} в печати
+                            </span>
+                          </div>
+                          {file.parts.map((part) => {
+                            const excluded = Boolean(excludedParts[file.id]?.[part.id])
+                            return (
+                              <label
+                                key={part.id}
+                                className={`file-part${excluded ? ' is-off' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={!excluded}
+                                  onChange={() => togglePart(file.id, part.id)}
+                                />
+                                <span className="file-part-name">
+                                  {part.name}
+                                  {part.plate ? <small>стол {part.plate}</small> : null}
+                                </span>
+                                <span className="file-part-meta">
+                                  {(part.volume_mm3 / 1000).toFixed(1)} см³
+                                </span>
+                                <span className="file-part-state">
+                                  {excluded ? 'исключена' : 'в печати'}
+                                </span>
+                              </label>
+                            )
+                          })}
+                        </div>
+                      ) : null}
                     </div>
                   ))}
                   {restored ? (
@@ -1013,56 +982,67 @@ export function NewOrder() {
                 </div>
               ) : null}
             </section>
-
-            <section className="card purpose-card">
-              <div className="section-head">
-                <div>
-                  <h2>2. Параметры печати</h2>
-                  <p>Пластик и заполнение подберутся автоматически.</p>
-                </div>
-              </div>
-
-              <div className="purpose-grid">
-                {PURPOSE_PRESETS.map((item) => (
-                  <button
-                    key={item.code}
-                    type="button"
-                    className={`purpose-option${purpose === item.code ? ' is-selected' : ''}`}
-                    title={item.examples}
-                    onClick={() => selectPurpose(item.code)}
-                  >
-                    <span className="purpose-icon">{item.icon}</span>
-                    <span className="purpose-copy">
-                      <strong>{item.label}</strong>
-                      <small>
-                        {item.material} · {item.infill_pct}%
-                      </small>
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="purpose-summary">
-                {purpose === 'custom' ? (
-                  <span className="purpose-summary-custom">
-                    <SlidersIcon size={15} /> Параметры настроены вручную
-                  </span>
-                ) : (
-                  <>
-                    <b>{selectedMaterial?.label ?? form.material}</b>
-                    <span>· {form.infill_pct}%</span>
-                    <span>· {selectedQuality?.label.toLowerCase() ?? 'стандарт'}</span>
-                    <span>· {selectedColor?.label.toLowerCase() ?? 'чёрный'}</span>
-                  </>
-                )}
-              </div>
-            </section>
           </aside>
         </div>
       ) : null}
 
       {step === 2 ? (
         <div className="step2-column">
+          <section className="card files-settings-card">
+            <div className="section-head">
+              <div>
+                <h2>2. Материалы и цвета</h2>
+                <p>Продолжение первого шага: у каждой модели можно сменить материал и цвет.</p>
+              </div>
+            </div>
+            <div className="order-files-grid">
+              {files.map((file) => {
+                const assignment = assignmentFor(file)
+                const type = MODEL_TYPES.find(
+                  (item) => item.code === typeForMaterial(assignment.material),
+                )
+                return (
+                  <article className="order-file-card" key={file.id}>
+                    <div className="order-file-head">
+                      <strong>{file.orig_filename}</strong>
+                      <small>{fileQuantity(file.id)} шт.</small>
+                    </div>
+                    <span className="order-file-type">{type?.label ?? 'Декоративный'}</span>
+                    <button
+                      type="button"
+                      className="file-material"
+                      onClick={() => setPickerFileId(file.id)}
+                    >
+                      <FilamentSpool color={colorHexFor(assignment)} size={24} />
+                      <span>
+                        <strong>{materialLabel(cat, assignment.material)}</strong>
+                        <small>{colorLabelOf(cat, assignment.color)}</small>
+                      </span>
+                      <em>Изменить</em>
+                    </button>
+                    <div className="order-file-colors">
+                      {(filePalettes[file.id] ?? []).map((color) => (
+                        <button
+                          key={color.code}
+                          type="button"
+                          className={`file-color${
+                            assignment.color === color.code ? ' is-selected' : ''
+                          }`}
+                          title={color.label}
+                          aria-label={color.label}
+                          aria-pressed={assignment.color === color.code}
+                          onClick={() => assignFile(file.id, assignment.material, color.code)}
+                        >
+                          <FilamentSpool color={color.hex} size={20} />
+                        </button>
+                      ))}
+                    </div>
+                  </article>
+                )
+              })}
+            </div>
+          </section>
+
           <section className="card details-card">
             <div className="section-head">
               <div>
@@ -1084,100 +1064,9 @@ export function NewOrder() {
               />
             </div>
 
-            <div className="field">
-              <label>Материал</label>
-              <div className="material-grid">
-                {(cat.materials ?? []).map((material) => (
-                  <button
-                    key={material.code}
-                    type="button"
-                    className={`material-option${form.material === material.code ? ' is-selected' : ''}${
-                      catalogReady && !material.in_stock ? ' is-out' : ''
-                    }`}
-                    onClick={() => update('material', material.code)}
-                  >
-                    <span className="material-top">
-                      <strong>{material.label}</strong>
-                      <span className={`material-stock stock-${material.stock_status}`}>
-                        {catalogReady ? STOCK_LABELS[material.stock_status] : 'нет данных'}
-                      </span>
-                    </span>
-                    <span className="material-vendor">{material.vendor}</span>
-                    <span className="material-price">
-                      {formatRub(material.price_per_kg_rub)}/кг ·{' '}
-                      {catalogReady ? `${formatNumber(material.stock_g)} г` : 'остаток не загружен'}
-                    </span>
-                  </button>
-                ))}
-              </div>
-              {selectedMaterial ? (
-                <div className="material-detail">
-                  <p>{selectedMaterial.description}</p>
-                  <div className="material-params">
-                    <span>
-                      Производитель <b>{selectedMaterial.vendor}</b>
-                    </span>
-                    <span>
-                      Сопло <b>{selectedMaterial.nozzle_temp_c ?? 'нет'}°C</b>
-                    </span>
-                    <span>
-                      Стол <b>{selectedMaterial.bed_temp_c ?? 'нет'}°C</b>
-                    </span>
-                    <span>
-                      Камера <b>{selectedMaterial.chamber_required ? 'нужна' : 'не нужна'}</b>
-                    </span>
-                    <span>
-                      Сушка <b>{selectedMaterial.drying}</b>
-                    </span>
-                  </div>
-                </div>
-              ) : null}
-            </div>
-
-            <div className="field-row">
-              <div className="field">
-                <div className="field-label-row">
-                  <label>Цвет</label>
-                  {!form.spool_id && cat.palettes?.[form.material]?.length ? (
-                    <span className="field-value">
-                      {cat.palettes[form.material].length} в наличии
-                    </span>
-                  ) : null}
-                </div>
-                <div className="swatch-row">
-                  {colorOptions.map((color) => (
-                    <button
-                      key={color.code}
-                      type="button"
-                      className={`spool-swatch${form.color === color.code ? ' is-selected' : ''}`}
-                      title={
-                        (color as PaletteColor).printers > 1
-                          ? `${color.label} · у ${(color as PaletteColor).printers} печатников`
-                          : color.label
-                      }
-                      aria-label={color.label}
-                      aria-pressed={form.color === color.code}
-                      onClick={() => update('color', color.code)}
-                    >
-                      <FilamentSpool color={color.hex} size={34} />
-                    </button>
-                  ))}
-                </div>
-                <span className="hint">
-                  {selectedColor?.label ?? 'не выбран'} ·{' '}
-                  {form.spool_id
-                    ? 'своя катушка: цвет может быть любым'
-                    : cat.palettes?.[form.material]?.length
-                      ? 'палитра мастерской'
-                      : 'стандартная палитра: печатники ещё не заполнили цвета'}
-                </span>
-                {multicolorFiles.length ? (
-                  <span className="hint">
-                    Для многоцветной модели основной цвет берётся из раскладки на шаге «Модели».
-                  </span>
-                ) : null}
-              </div>
-            </div>
+            <p className="hint">
+              Материал и цвет можно поменять выше, в карточках моделей.
+            </p>
 
             <div className="field">
               <label>Качество</label>
@@ -1227,14 +1116,11 @@ export function NewOrder() {
             </div>
 
             <div className="field">
-              <label htmlFor="deadline">Нужно к дате</label>
-              <input
-                id="deadline"
-                className="input"
-                type="date"
-                min={todayISO()}
+              <label>Нужно к дате</label>
+              <DeadlineCalendar
                 value={form.deadline}
-                onChange={(event) => update('deadline', event.target.value)}
+                onChange={(value) => update('deadline', value)}
+                min={new Date()}
               />
             </div>
 
@@ -1292,6 +1178,12 @@ export function NewOrder() {
                   Подходит {fittingCount} из {printers.length}. Слишком большие модели не предлагаются,
                   причина видна на карточке.
                 </p>
+                {orderMaterials.length > 1 ? (
+                  <p className="hint">
+                    В заказе несколько материалов: приглушённая катушка показывает, что у печатника
+                    этого пластика нет. Проверьте, кто сможет напечатать все модели.
+                  </p>
+                ) : null}
               </div>
               <PrinterIcon size={22} />
             </div>
@@ -1345,9 +1237,23 @@ export function NewOrder() {
                         {printerSizeLabel(printer)} · {printer.owner_name || 'без владельца'}
                       </small>
                       <span className="printer-choice-materials">
-                        {printer.materials.map((code) => (
-                          <span key={code}>{code}</span>
-                        ))}
+                        {orderSpools.map((assignment) => {
+                          const available = printer.materials.includes(assignment.material)
+                          return (
+                            <span
+                              key={`${assignment.material}:${assignment.color}`}
+                              className={`printer-spool${available ? '' : ' is-off'}`}
+                              title={
+                                available
+                                  ? `${materialLabel(cat, assignment.material)} · ${colorLabelOf(cat, assignment.color)}`
+                                  : `У печатника нет ${materialLabel(cat, assignment.material)}`
+                              }
+                            >
+                              <FilamentSpool color={colorHexFor(assignment)} size={18} />
+                              <small>{materialLabel(cat, assignment.material)}</small>
+                            </span>
+                          )
+                        })}
                       </span>
                       {!fits ? (
                         <span className="printer-reason">
@@ -1404,7 +1310,7 @@ export function NewOrder() {
                 <button
                   type="button"
                   className={`spool-option${form.spool_id !== null ? ' is-selected' : ''}`}
-                  disabled={compatibleSpools.length === 0}
+                  disabled={!singleMaterial || compatibleSpools.length === 0}
                   onClick={() => {
                     if (compatibleSpools[0]) update('spool_id', compatibleSpools[0].id)
                   }}
@@ -1413,9 +1319,11 @@ export function NewOrder() {
                   <span>
                     <strong>Своя катушка</strong>
                     <small>
-                      {compatibleSpools.length
-                        ? `${compatibleSpools.length} подходящих`
-                        : `нет катушек ${form.material}`}
+                      {!singleMaterial
+                        ? 'только для заказа из одного материала'
+                        : compatibleSpools.length
+                          ? `${compatibleSpools.length} подходящих`
+                          : `нет катушек ${materialLabel(cat, singleMaterial)}`}
                     </small>
                   </span>
                 </button>
@@ -1446,8 +1354,10 @@ export function NewOrder() {
                   ) : null}
                   {compatibleSpools.length === 0 ? (
                     <span className="hint">
-                      Для {selectedMaterial?.label ?? form.material} нет принятых катушек. Передайте
-                      катушку в <Link to="/profile">профиле</Link>.
+                      {singleMaterial
+                        ? `Для ${materialLabel(cat, singleMaterial)} нет принятых катушек.`
+                        : 'Своя катушка доступна, только когда у всех моделей один материал.'}{' '}
+                      Передайте катушку в <Link to="/profile">профиле</Link>.
                     </span>
                   ) : null}
                 </div>
@@ -1501,50 +1411,51 @@ export function NewOrder() {
                       <th>№</th>
                       <th>Модель</th>
                       <th>Кол-во</th>
-                      <th>Габариты</th>
-                      <th>Размер файла</th>
+                      <th>Масса</th>
+                      <th>Цвет</th>
+                      <th>Цена</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {files.map((file, index) => (
-                      <tr key={file.id}>
-                        <td>{index + 1}</td>
-                        <td>
-                          <b>{file.orig_filename}</b>
-                          <small>
-                            {file.ext.replace('.', '').toUpperCase()}
-                            {file.triangles ? ` · ${file.triangles.toLocaleString('ru-RU')} треуг.` : ''}
-                          </small>
-                        </td>
-                        <td>{fileQuantity(file.id)}</td>
-                        <td>{formatDimensions(file.bbox)}</td>
-                        <td>{formatFileSize(file.size_bytes)}</td>
-                      </tr>
-                    ))}
+                    {files.map((file, index) => {
+                      const assignment = assignmentFor(file)
+                      const cost = quote?.file_costs.find((item) => item.file_id === file.id)
+                      return (
+                        <tr key={file.id}>
+                          <td>{index + 1}</td>
+                          <td>
+                            <b>{file.orig_filename}</b>
+                            <small>
+                              {materialLabel(cat, assignment.material)}
+                              {file.parts.length
+                                ? ` · ${file.parts.length} ${plural(file.parts.length, 'деталь', 'детали', 'деталей')}`
+                                : ''}
+                            </small>
+                          </td>
+                          <td>{fileQuantity(file.id)}</td>
+                          <td>{formatWeight(cost?.weight_g)}</td>
+                          <td>
+                            <span className="receipt-color">
+                              <FilamentSpool
+                                color={colorHexFor(assignment)}
+                                size={18}
+                              />
+                              {materialLabel(cat, assignment.material)} ·{' '}
+                              {colorLabelOf(cat, assignment.color)}
+                            </span>
+                          </td>
+                          <td>{formatRub(cost?.price_rub ?? 0)}</td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
 
                 <div className="receipt-params">
                   <div>
-                    <span>Материал</span>
-                    <b>{selectedMaterial?.label ?? form.material}</b>
+                    <span>Печатник</span>
+                    <b>{selectedPrinter?.name ?? 'подберёт мастерская'}</b>
                   </div>
-                  <div>
-                    <span>Цвет</span>
-                    <b className="receipt-color">
-                      <FilamentSpool color={selectedColor?.hex ?? '#8b929e'} size={20} />
-                      {selectedColor?.label ?? form.color}
-                    </b>
-                  </div>
-                  {colorPayload.length > 1 ? (
-                    <div>
-                      <span>Цвета 3MF</span>
-                      <b>
-                        {colorPayload.length}{' '}
-                        {plural(colorPayload.length, 'цвет', 'цвета', 'цветов')}
-                      </b>
-                    </div>
-                  ) : null}
                   <div>
                     <span>Качество</span>
                     <b>{selectedQuality?.label ?? form.quality}</b>
@@ -1563,12 +1474,20 @@ export function NewOrder() {
                       <b>{form.postprocessing.map(postLabel).join(', ')}</b>
                     </div>
                   ) : null}
-                  {form.deadline ? (
-                    <div>
-                      <span>Срок</span>
-                      <b>{new Date(form.deadline).toLocaleDateString('ru-RU')}</b>
-                    </div>
-                  ) : null}
+                  <div>
+                    <span>Срок</span>
+                    <b>
+                      {form.deadline
+                        ? `${new Date(`${form.deadline}T00:00:00`).toLocaleDateString('ru-RU')}${
+                            deadlineDays === null
+                              ? ''
+                              : deadlineDays === 0
+                                ? ' · сегодня'
+                                : ` · ${deadlineDays} ${plural(deadlineDays, 'день', 'дня', 'дней')}`
+                          }`
+                        : 'без срока'}
+                    </b>
+                  </div>
                 </div>
 
                 {quote?.breakdown.length ? (
@@ -1790,6 +1709,18 @@ export function NewOrder() {
           ) : null}
         </div>
       </div>
+
+      {pickerFile ? (
+        <MaterialPicker
+          open
+          filename={pickerFile.orig_filename}
+          catalog={cat}
+          material={assignmentFor(pickerFile).material}
+          color={assignmentFor(pickerFile).color}
+          onSelect={(material, color) => assignFile(pickerFile.id, material, color)}
+          onClose={() => setPickerFileId(null)}
+        />
+      ) : null}
     </div>
   )
 }

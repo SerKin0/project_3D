@@ -59,11 +59,16 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
         "spool_id": "INTEGER",
         "decline_reason": "VARCHAR(40) DEFAULT ''",
         "color_map": "JSON",
+        "part_map": "JSON",
     },
     "files": {
         "quantity": "INTEGER DEFAULT 1",
         "preview_key": "VARCHAR(128)",
         "colors": "JSON",
+        "material": "VARCHAR(20)",
+        "color": "VARCHAR(20)",
+        "plates": "INTEGER DEFAULT 1",
+        "parts": "JSON",
     },
     "spools": {
         "payout_rub": "INTEGER DEFAULT 0",

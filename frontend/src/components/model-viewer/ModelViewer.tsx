@@ -45,10 +45,12 @@ interface Props {
   file: ModelFile
   colorHex?: string
   colorMap?: Record<string, string>
+  showFileColors?: boolean
   pickMode?: boolean
   activeColor?: string | null
   onPickColor?: (hex: string) => void
   onTogglePickMode?: () => void
+  hiddenParts?: number[]
   className?: string
   compact?: boolean
   showHint?: boolean
@@ -66,7 +68,8 @@ function previewColor(hex: string): THREE.Color {
   const color = new THREE.Color(hex)
   const hsl = { h: 0, s: 0, l: 0 }
   color.getHSL(hsl)
-  if (hsl.l < 0.2) color.setHSL(hsl.h, Math.max(hsl.s, 0.04), 0.34)
+  // Совсем чёрные детали иначе сливаются с тёмным фоном сцены.
+  if (hsl.l < 0.06) color.setHSL(hsl.h, Math.max(hsl.s, 0.08), 0.18)
   return color
 }
 
@@ -133,26 +136,66 @@ function applyMeshColor(
   palette: PaletteEntry[],
   colorMap: Record<string, string>,
   fallback: THREE.Color,
+  uniform = false,
 ): void {
+  const material = mesh.material
+  if (uniform) {
+    if (!(material instanceof THREE.MeshStandardMaterial)) return
+    material.vertexColors = false
+    material.color.copy(fallback)
+    material.needsUpdate = true
+    return
+  }
   if (info.vertexColors) {
+    if (material instanceof THREE.MeshStandardMaterial && !material.vertexColors) {
+      material.vertexColors = true
+      material.needsUpdate = true
+    }
     recolorVertexMesh(mesh, info, palette, colorMap)
     return
   }
-  const material = mesh.material
   if (!(material instanceof THREE.MeshStandardMaterial)) return
   const source = info.sourceHex
   material.color.copy(source ? previewColor(colorMap[source] ?? source) : fallback)
   material.needsUpdate = true
 }
 
+function applyPartColors(
+  object: THREE.Object3D,
+  file: ModelFile,
+  colorMap: Record<string, string>,
+): void {
+  const byIndex = new Map<number, string>()
+  for (const part of file.parts) {
+    if (part.color) byIndex.set(part.index, part.color)
+  }
+  if (!byIndex.size) return
+
+  object.children.forEach((child, index) => {
+    const source = byIndex.get(index)
+    if (!source) return
+    const target = previewColor(colorMap[source] ?? source)
+    child.traverse((node) => {
+      if (!(node instanceof THREE.Mesh)) return
+      const material = node.material
+      if (!(material instanceof THREE.MeshStandardMaterial)) return
+      if (material.vertexColors) return
+      material.color.copy(target)
+      material.needsUpdate = true
+    })
+  })
+}
+
 export function ModelViewer({
   file,
   colorHex = '#8b929e',
   colorMap = EMPTY_COLOR_MAP,
+  showFileColors = true,
   pickMode = false,
   activeColor = null,
   onPickColor,
   onTogglePickMode,
+  hiddenParts = [],
   className = '',
   compact = false,
   showHint = true,
@@ -162,6 +205,11 @@ export function ModelViewer({
   const sceneRef = useRef<LoadedScene | null>(null)
   const meshesRef = useRef<THREE.Mesh[]>([])
   const meshInfoRef = useRef<Map<THREE.Mesh, MeshInfo>>(new Map())
+  const rootObjectRef = useRef<THREE.Object3D | null>(null)
+  const hiddenPartsRef = useRef(hiddenParts)
+  hiddenPartsRef.current = hiddenParts
+  const showFileColorsRef = useRef(showFileColors)
+  showFileColorsRef.current = showFileColors
   const colorRef = useRef(colorHex)
   const colorMapRef = useRef(colorMap)
   const pickRef = useRef<{ mode: boolean; onPick?: (hex: string) => void }>({ mode: false })
@@ -389,10 +437,26 @@ export function ModelViewer({
         meshInfoRef.current = infoMap
         meshes.forEach((mesh) => {
           const info = infoMap.get(mesh)
-          if (info) applyMeshColor(mesh, info, palette, colorMapRef.current, fallback)
+          if (info)
+            applyMeshColor(
+              mesh,
+              info,
+              palette,
+              colorMapRef.current,
+              fallback,
+              !showFileColorsRef.current,
+            )
         })
+        if (showFileColorsRef.current) {
+          applyPartColors(object, file, colorMapRef.current)
+        }
 
         scene.add(object)
+        rootObjectRef.current = object
+        const hidden = new Set(hiddenPartsRef.current)
+        object.children.forEach((child, index) => {
+          child.visible = !hidden.has(index)
+        })
         addGrid(maxDim * 3.2)
 
         camera.near = Math.max(0.05, maxDim / 2000)
@@ -433,6 +497,7 @@ export function ModelViewer({
       renderer.forceContextLoss()
       renderer.domElement.remove()
       sceneRef.current = null
+      rootObjectRef.current = null
       meshesRef.current = []
       meshInfoRef.current = new Map()
     }
@@ -446,9 +511,16 @@ export function ModelViewer({
     const fallback = previewColor(colorHex)
     meshesRef.current.forEach((mesh) => {
       const info = meshInfoRef.current.get(mesh)
-      if (info) applyMeshColor(mesh, info, palette, colorMap, fallback)
+      if (info)
+        applyMeshColor(mesh, info, palette, colorMap, fallback, !showFileColors)
     })
-  }, [colorHex, colorMap, status, file])
+  }, [colorHex, colorMap, showFileColors, status, file])
+
+  useEffect(() => {
+    const object = rootObjectRef.current
+    if (!object || status !== 'ready') return
+    if (showFileColors) applyPartColors(object, file, colorMap)
+  }, [colorMap, showFileColors, status, file])
 
   useEffect(() => {
     if (status !== 'ready') return
@@ -463,6 +535,15 @@ export function ModelViewer({
       }
     })
   }, [activeColor, colorMap, status])
+
+  useEffect(() => {
+    const object = rootObjectRef.current
+    if (!object || status !== 'ready') return
+    const hidden = new Set(hiddenParts)
+    object.children.forEach((child, index) => {
+      child.visible = !hidden.has(index)
+    })
+  }, [hiddenParts, status])
 
   useEffect(() => {
     meshesRef.current.forEach((mesh) => {

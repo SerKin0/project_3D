@@ -26,6 +26,40 @@ class ColorMapOut(BaseModel):
     color: str
 
 
+class FileMaterialIn(BaseModel):
+    file_id: int
+    material: str = Field("PLA", max_length=20)
+    color: str = Field("black", max_length=20)
+
+
+class FilePartIn(BaseModel):
+    file_id: int
+    part_id: str = Field(..., max_length=64)
+    material: str = Field("PLA", max_length=20)
+    color: str = Field("black", max_length=20)
+    quantity: int = Field(1, ge=1, le=50)
+    enabled: bool = True
+
+
+class FilePartOut(BaseModel):
+    file_id: int
+    part_id: str
+    name: str = ""
+    material: str = "PLA"
+    color: str = "black"
+    quantity: int = 1
+
+
+class FileQuoteOut(BaseModel):
+    file_id: int
+    name: str
+    material: str
+    color: str
+    quantity: int = 1
+    weight_g: float | None = None
+    price_rub: int = 0
+
+
 class OrderDraftIn(BaseModel):
     file_ids: list[int] = Field(default_factory=list, max_length=30)
     material: str = Field("PLA", max_length=20)
@@ -41,6 +75,10 @@ class OrderDraftIn(BaseModel):
     spool_id: int | None = None
     # Цвета многоцветного 3MF, уже сопоставленные с пластиком мастерской.
     color_map: list[ColorMapIn] = Field(default_factory=list, max_length=64)
+    # Материал и цвет каждой модели (по file_id).
+    file_materials: list[FileMaterialIn] = Field(default_factory=list, max_length=30)
+    # Выбранные детали 3MF: позволяют исключить часть файла из заказа.
+    file_parts: list[FilePartIn] = Field(default_factory=list, max_length=200)
 
 
 class QuoteIn(OrderDraftIn):
@@ -76,6 +114,8 @@ class QuoteOut(BaseModel):
     can_place: bool = False
     color_map: list[ColorMapOut] = Field(default_factory=list)
     multicolor: bool = False
+    part_map: list[FilePartOut] = Field(default_factory=list)
+    file_costs: list[FileQuoteOut] = Field(default_factory=list)
 
 
 class OrderCreateIn(OrderDraftIn):
@@ -117,6 +157,7 @@ class OrderOut(BaseModel):
     decline_reason: str = ""
     color_map: list[ColorMapOut] = Field(default_factory=list)
     multicolor: bool = False
+    part_map: list[FilePartOut] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     user: UserShort
@@ -125,6 +166,11 @@ class OrderOut(BaseModel):
     @field_validator("color_map", mode="before")
     @classmethod
     def _no_colors_as_empty(cls, value):
+        return value if isinstance(value, list) else []
+
+    @field_validator("part_map", mode="before")
+    @classmethod
+    def _no_parts_as_empty(cls, value):
         return value if isinstance(value, list) else []
 
 

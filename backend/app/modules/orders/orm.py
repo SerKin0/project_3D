@@ -39,6 +39,8 @@ class Order(Base):
     color: Mapped[str] = mapped_column(String(20), default="black")
     # Сопоставление цветов 3MF с пластиком мастерской: [{file_id, hex, color}].
     color_map: Mapped[list] = mapped_column(JSON, default=list)
+    # Выбранные детали 3MF: [{file_id, part_id, name, material, color, quantity}].
+    part_map: Mapped[list] = mapped_column(JSON, default=list)
     quality: Mapped[str] = mapped_column(String(20), default="standard")
     infill_pct: Mapped[int] = mapped_column(Integer, default=15)
     quantity: Mapped[int] = mapped_column(Integer, default=1)

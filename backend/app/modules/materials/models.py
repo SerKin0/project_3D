@@ -15,7 +15,6 @@ class MaterialOut(BaseModel):
     price_per_kg_rub: float
     throughput_g_h: float
     description: str
-    vendor: str
     stock_g: int
     in_stock: bool
     stock_status: str
@@ -88,7 +87,6 @@ class MaterialsCatalogOut(BaseModel):
 
 
 class MaterialUpdateIn(BaseModel):
-    vendor: str | None = Field(None, max_length=120)
     stock_g: int | None = Field(None, ge=0, le=1_000_000)
     price_per_kg_rub: float | None = Field(None, ge=1, le=1_000_000)
     nozzle_temp_c: int | None = Field(None, ge=0, le=500)

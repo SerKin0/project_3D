@@ -38,7 +38,6 @@ def _material(
     strength_pct: int,
     chamber_required: bool = False,
     drying: str = "не требует сушки",
-    vendor: str = "Bestfilament",
 ) -> dict[str, Any]:
     return {
         "code": code,
@@ -49,7 +48,6 @@ def _material(
         "density": density,
         "price_per_kg_rub": float(price_per_kg_rub),
         "throughput_g_h": float(throughput_g_h),
-        "vendor": vendor,
         "nozzle_temp_c": nozzle_temp_c,
         "bed_temp_c": bed_temp_c,
         "chamber_required": chamber_required,
@@ -134,7 +132,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         shrinkage="0.2%",
         strength_pct=80,
         drying="сушить при 55 °C, 4 ч",
-        vendor="FDplast",
     ),
     "WOOD_PLA": _material(
         "WOOD_PLA",
@@ -171,7 +168,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         shrinkage="0.3–0.5%",
         strength_pct=50,
         drying="сушить при 50 °C, 4 ч",
-        vendor="FDplast",
     ),
     "GLOW_PLA": _material(
         "GLOW_PLA",
@@ -226,7 +222,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         strength_pct=80,
         chamber_required=True,
         drying="сушить при 70 °C, 4 ч",
-        vendor="FDplast",
     ),
     "ABS_PLUS": _material(
         "ABS_PLUS",
@@ -246,7 +241,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         strength_pct=80,
         chamber_required=True,
         drying="сушить при 70 °C, 4 ч",
-        vendor="FDplast",
     ),
     "ASA": _material(
         "ASA",
@@ -285,7 +279,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         strength_pct=100,
         chamber_required=True,
         drying="обязательная сушка при 70 °C, 8 ч",
-        vendor="FDplast",
     ),
     "PC": _material(
         "PC",
@@ -378,7 +371,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         strength_pct=50,
         chamber_required=True,
         drying="сушить при 65 °C, 4 ч",
-        vendor="FDplast",
     ),
     "PET": _material(
         "PET",
@@ -435,7 +427,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         strength_pct=100,
         chamber_required=True,
         drying="сушить при 120 °C, 6 ч",
-        vendor="FDplast",
     ),
     "RESIN": _material(
         "RESIN",
@@ -454,7 +445,6 @@ MATERIALS: dict[str, dict[str, Any]] = {
         shrinkage="0.2–0.5%",
         strength_pct=60,
         drying="не применимо",
-        vendor="Anycubic",
     ),
 }
 
@@ -482,9 +472,35 @@ COLORS: list[dict[str, str]] = [
     {"code": "magenta", "label": "Пурпурный", "hex": "#ec008c"},
     {"code": "brown", "label": "Коричневый", "hex": "#7b5238"},
     {"code": "beige", "label": "Бежевый", "hex": "#d8c3a5"},
+    {"code": "beige_light", "label": "Бежевый светлый", "hex": "#e8d5b7"},
+    {"code": "beige_dark", "label": "Бежевый тёмный", "hex": "#b08968"},
+    {"code": "white_transparent", "label": "Белый прозрачный", "hex": "#e6f2f5"},
     {"code": "transparent", "label": "Прозрачный", "hex": "#cfe8ef"},
     {"code": "glow", "label": "Светящийся", "hex": "#b7f171"},
 ]
+
+# Филаменты, доступные для заказа: тип пластика -> цвета.
+AVAILABLE_PALETTE: dict[str, list[str]] = {
+    "PLA": ["black", "white", "beige_light", "beige_dark"],
+    "PETG": ["black", "white", "white_transparent"],
+    "ASA": ["black"],
+    "TPU": ["black"],
+}
+
+COLOR_BY_CODE: dict[str, dict[str, str]] = {color["code"]: color for color in COLORS}
+
+
+def available_colors(material: str) -> list[dict[str, str]]:
+    return [
+        dict(COLOR_BY_CODE[code])
+        for code in AVAILABLE_PALETTE.get(material, [])
+        if code in COLOR_BY_CODE
+    ]
+
+
+def color_available(material: str, color_code: str) -> bool:
+    return color_code in AVAILABLE_PALETTE.get(material, [])
+
 
 QUALITIES: dict[str, dict[str, Any]] = {
     "draft": {
@@ -581,115 +597,145 @@ def catalog(materials: list[dict[str, Any]] | None = None) -> dict[str, Any]:
 
 
 def compute_quote(
-    volumes_mm3: list[float | None],
-    material_code: str,
+    items: list[dict[str, Any]],
     quality_code: str,
     infill_pct: int,
-    quantity: int,
     postprocessing: list[str] | None = None,
     *,
-    price_per_kg_rub: float | None = None,
     own_material: bool = False,
-    quantities: list[int] | None = None,
+    price_per_kg: dict[str, float] | None = None,
 ) -> dict[str, Any]:
-    """Расчёт веса, времени и цены.
+    """Расчёт по каждой модели отдельно.
 
-    ``own_material=True`` — печать из катушки заказчика: стоимость материала
-    не начисляется, остаются машинное время и постобработка.
-
-    ``quantities`` — количество копий для каждого файла (параллельно
-    ``volumes_mm3``). Если не задано, все модели печатаются ``quantity`` раз.
+    ``items``: ``{"volume_mm3", "material", "quantity"}``; материал и объём
+    у каждой модели свои, поэтому вес и цена считаются по её пластику.
     """
-    if material_code not in MATERIALS:
-        raise ValueError("Неизвестный материал")
     if quality_code not in QUALITIES:
         raise ValueError("Неизвестное качество печати")
+    for item in items:
+        if item["material"] not in MATERIALS:
+            raise ValueError("Неизвестный материал")
 
-    material = MATERIALS[material_code]
     quality = QUALITIES[quality_code]
     infill = max(5, min(100, int(infill_pct)))
-    quantity = max(1, min(50, int(quantity)))
-    counts = [max(1, min(50, int(value))) for value in quantities] if quantities else []
-    if not counts or len(counts) != len(volumes_mm3):
-        counts = [quantity for _ in volumes_mm3]
-    total_units = sum(counts) if counts else quantity
-    unit_price_rub = float(
-        price_per_kg_rub if price_per_kg_rub is not None else material["price_per_kg_rub"]
-    )
     post_codes = [code for code in (postprocessing or []) if code in POSTPROCESSING]
     post_items = [POSTPROCESSING[code] for code in post_codes]
+    prices = price_per_kg or {}
+
+    counts = [max(1, min(50, int(item["quantity"]))) for item in items]
+    total_units = sum(counts) if counts else 1
+    post_per_unit = float(sum(int(item["price_rub"]) for item in post_items))
+    post_rub = post_per_unit * total_units
 
     warnings: list[str] = []
-    weight: float | None = None
+    weights: list[float | None] = []
+    for item, quantity in zip(items, counts):
+        volume = item["volume_mm3"]
+        if volume is None or float(volume) <= 0:
+            weights.append(None)
+        else:
+            material = MATERIALS[item["material"]]
+            weights.append(
+                estimate_weight_g(float(volume), float(material["density"]), infill) * quantity
+            )
 
-    if not volumes_mm3:
+    weight: float | None = None
+    if not items:
         warnings.append("Не прикреплено ни одного файла: вес и стоимость появятся после загрузки.")
-    elif any(volume is None or volume <= 0 for volume in volumes_mm3):
+    elif any(value is None for value in weights):
         warnings.append("Не удалось определить объём части файлов: стоимость рассчитает оператор.")
     else:
-        unit_weights = [
-            estimate_weight_g(float(volume), float(material["density"]), infill)
-            for volume in volumes_mm3
-        ]
-        weight = round(sum(w * c for w, c in zip(unit_weights, counts, strict=True)), 1)
+        weight = round(sum(float(value) for value in weights if value is not None), 1)
         if weight <= 0:
             weight = None
 
     material_rub = 0.0
     machine_rub = 0.0
     quality_extra_rub = 0.0
-    post_rub = float(sum(int(item["price_rub"]) for item in post_items) * total_units)
-    price_rub = 0
     print_minutes: int | None = None
+    item_costs: list[dict[str, Any]] = []
 
     if weight:
-        print_minutes = math.ceil(
-            weight / float(material["throughput_g_h"]) * 60.0 * float(quality["time_mult"]) + 5
-        )
-        if not own_material:
-            material_rub = weight * unit_price_rub / 1000.0
+        machine_minutes = 0.0
+        raw_costs: list[float] = []
+        for item, unit_weight, quantity in zip(items, weights, counts):
+            if unit_weight is None:
+                item_costs.append({"weight_g": None, "price_rub": 0})
+                raw_costs.append(0.0)
+                continue
+            material = MATERIALS[item["material"]]
+            unit_price = float(prices.get(item["material"], material["price_per_kg_rub"]))
+            unit_material_rub = 0.0 if own_material else unit_weight * unit_price / 1000.0
+            unit_machine_minutes = unit_weight / float(material["throughput_g_h"]) * 60.0
+            unit_machine_rub = (
+                unit_machine_minutes * float(quality["time_mult"]) / 60.0
+                * float(settings.machine_hour_rub)
+            )
+            unit_quality_rub = (unit_material_rub + unit_machine_rub) * (
+                float(quality["price_mult"]) - 1.0
+            )
+            unit_post_rub = post_per_unit * quantity
+            raw = unit_material_rub + unit_machine_rub + unit_quality_rub + unit_post_rub
+
+            material_rub += unit_material_rub
+            machine_minutes += unit_machine_minutes * float(quality["time_mult"])
+            raw_costs.append(raw)
+            item_costs.append(
+                {
+                    "weight_g": round(float(unit_weight), 1),
+                    "price_rub": int(math.ceil(raw)) if raw > 0 else 0,
+                }
+            )
+        print_minutes = math.ceil(machine_minutes + 5)
         machine_rub = print_minutes / 60.0 * float(settings.machine_hour_rub)
         subtotal = material_rub + machine_rub
         quality_extra_rub = subtotal * (float(quality["price_mult"]) - 1.0)
         raw_rub = subtotal + quality_extra_rub + post_rub
         price_rub = max(int(math.ceil(settings.min_price_rub)), math.ceil(raw_rub))
+        # Минимальная цена заказа целиком: разницу кладём в самую дорогую модель.
+        assigned = sum(item["price_rub"] for item in item_costs)
+        if price_rub != assigned and item_costs:
+            heaviest = max(
+                range(len(item_costs)),
+                key=lambda index: item_costs[index]["price_rub"],
+            )
+            item_costs[heaviest]["price_rub"] = max(
+                0, item_costs[heaviest]["price_rub"] + price_rub - assigned
+            )
+    else:
+        price_rub = 0
+        item_costs = [{"weight_g": None, "price_rub": 0} for _ in items]
 
     if infill < 10:
         warnings.append("Заполнение ниже 10%: деталь может быть хрупкой.")
     if weight and weight > 1500:
         warnings.append("Крупный заказ: согласуйте очередь с печатником.")
-    if material_code == "RESIN":
-        warnings.append("Смола печатается только на фотополимерном принтере. Уточните доступность.")
-    if material.get("chamber_required"):
-        warnings.append(f"{material_label(material_code)} требует закрытой камеры. Не каждый принтер подойдёт.")
+    chamber_materials = {
+        item["material"] for item in items if MATERIALS[item["material"]].get("chamber_required")
+    }
+    for material_code in sorted(chamber_materials):
+        warnings.append(
+            f"{material_label(material_code)} требует закрытой камеры. Не каждый принтер подойдёт."
+        )
     if own_material:
-        warnings.append("Материал заказчика: стоимость пластика не начисляется, списываются работа и постобработка.")
+        warnings.append(
+            "Материал заказчика: стоимость пластика не начисляется, списываются работа и постобработка."
+        )
     if "painting" in post_codes:
         warnings.append("Покраска добавляет 2–3 дня к сроку.")
 
-    breakdown = []
+    breakdown: list[dict[str, Any]] = []
     if weight:
         breakdown = [
             {
                 "label": "Материал" if not own_material else "Материал заказчика",
                 "rub": round(material_rub, 1),
             },
-            {
-                "label": "Печать и оборудование",
-                "rub": round(machine_rub, 1),
-            },
-            {
-                "label": "Качество печати",
-                "rub": round(quality_extra_rub, 1),
-            },
+            {"label": "Печать и оборудование", "rub": round(machine_rub, 1)},
+            {"label": "Качество печати", "rub": round(quality_extra_rub, 1)},
         ]
         if post_rub:
-            breakdown.append(
-                {
-                    "label": "Постобработка",
-                    "rub": post_rub,
-                }
-            )
+            breakdown.append({"label": "Постобработка", "rub": post_rub})
         breakdown.append({"label": "Итого", "rub": price_rub})
 
     return {
@@ -704,20 +750,20 @@ def compute_quote(
         "infill_pct": infill,
         "quantity": total_units,
         "quantities": counts,
-        "material": material_code,
-        "quality": quality_code,
         "postprocessing": post_codes,
         "own_material": own_material,
-        "price_per_kg_rub": unit_price_rub,
+        "items": item_costs,
     }
 
-
 __all__ = [
+    "AVAILABLE_PALETTE",
     "COLORS",
     "MATERIALS",
     "POSTPROCESSING",
     "QUALITIES",
+    "available_colors",
     "catalog",
+    "color_available",
     "color_label",
     "compute_quote",
     "material_label",

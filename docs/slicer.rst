@@ -53,7 +53,7 @@ PrusaSlicer/Slic3r. У него есть headless-режим командной 
 - материал, машинное время и постобработка в рублях.
 
 Этого достаточно, чтобы показать цену до печати и не зависеть от тяжёлого
-бинаря. Параметры материалов (производитель, сопло, стол, камера, сушка) уже
+бинаря. Параметры материалов (сопло, стол, камера, сушка) уже
 хранятся в карточке склада и совпадают с профилем филамента — см.
 :doc:`materials`.
 
@@ -101,7 +101,7 @@ PrusaSlicer/Slic3r. У него есть headless-режим командной 
    ├── printers/ender3.json
    ├── processes/standard_0.2.json
    ├── processes/fine_0.12.json
-   └── filaments/pla_bestfilament.json
+   └── filaments/pla_generic.json
 
 Соответствие задаётся в админке или конфиге:
 
@@ -115,7 +115,7 @@ PrusaSlicer/Slic3r. У него есть headless-режим командной 
          fine: processes/fine_0.12.json
    materials:
      PLA:
-       orca_filament: filaments/pla_bestfilament.json
+       orca_filament: filaments/pla_generic.json
 
 Версия профилей фиксируется вместе с результатом, чтобы цена не «прыгала» при
 обновлении пресетов.
