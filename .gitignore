@@ -15,7 +15,11 @@ frontend/.tmp/
 .edge-profile/
 .edge-qa/
 .edge-qa2/
+.uitest/
 screens/
+.kilo/
+.vscode/
+.idea/
 .pytest_cache/
 .ruff_cache/
 .DS_Store
