@@ -45,7 +45,9 @@ export function MaterialPicker({
   const groups = useMemo(() => {
     const result: { label: string; items: MaterialsCatalog['materials'] }[] = []
     for (const item of catalog.materials) {
-      if (!availablePalette(catalog, item.code).length) continue
+      if (!catalog.palettes?.[item.code]?.length && !availablePalette(catalog, item.code).length) {
+        continue
+      }
       const group = result.find((row) => row.label === item.group_label)
       if (group) group.items.push(item)
       else result.push({ label: item.group_label, items: [item] })

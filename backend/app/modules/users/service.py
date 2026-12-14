@@ -9,6 +9,7 @@ from app.config import settings
 from app.modules.orders.orm import Order
 from app.modules.users.orm import (
     ROLE_ADMIN,
+    ROLE_GUEST,
     ROLE_MODELER,
     ROLES,
     ROLE_STAFF,
@@ -56,7 +57,7 @@ async def get_or_create_user(
         is_admin = (is_first and not settings.demo_mode) or bool(
             normalized_email and normalized_email in settings.admin_email_list
         )
-        roles = normalize_roles([ROLE_ADMIN]) if is_admin else normalize_roles([ROLE_STUDENT])
+        roles = normalize_roles([ROLE_ADMIN]) if is_admin else normalize_roles([ROLE_GUEST])
         user = User(
             email=normalized_email,
             full_name=full_name.strip()[:255],
@@ -114,6 +115,7 @@ async def update_profile(
     modeler_bio: str | None = None,
     modeler_specialties: list[str] | None = None,
     portfolio_url: str | None = None,
+    roles: list[str] | None = None,
 ) -> User:
     name = full_name.strip()
     if len(name) > 120:
@@ -128,10 +130,10 @@ async def update_profile(
         raise UserError("Ссылка на портфолио должна начинаться с http:// или https://")
 
     specialties = [
-        item.strip()[:40]
+        item.strip()[:60]
         for item in (modeler_specialties or [])
         if item and item.strip()
-    ][:8]
+    ][:40]
     bio = (modeler_bio or "").strip()[:1200]
 
     user.full_name = name[:255]
@@ -140,6 +142,23 @@ async def update_profile(
     user.modeler_bio = bio
     user.modeler_specialties = specialties
     user.portfolio_url = url[:512] or None
+
+    if roles is not None:
+        unknown = [role for role in roles if role not in ROLES]
+        if unknown:
+            raise UserError(f"Неизвестные роли: {', '.join(unknown)}")
+        was_admin = user.has_role(ROLE_ADMIN)
+        cleaned = normalize_roles([role for role in roles if role != ROLE_ADMIN])
+        if was_admin:
+            cleaned = normalize_roles([*cleaned, ROLE_ADMIN])
+        user.roles = cleaned
+        user.role = primary_role(cleaned)
+        # Роль администратора не выдаётся сразу: она попадает в заявку и ждёт
+        # подтверждения в админке.
+        user.requested_roles = (
+            [ROLE_ADMIN] if ROLE_ADMIN in roles and not was_admin else []
+        )
+
     await db.commit()
     await db.refresh(user)
     return user
@@ -154,6 +173,19 @@ async def set_roles(db: AsyncSession, actor: User, target: User, roles: list[str
         raise UserError("Нельзя снять роль администратора с самого себя")
     target.roles = cleaned
     target.role = primary_role(cleaned)
+    pending = [code for code in (target.requested_roles or []) if code in ROLES and code not in cleaned]
+    target.requested_roles = pending
+    await db.commit()
+    await db.refresh(target)
+    return target
+
+
+async def set_requested_roles(db: AsyncSession, target: User, roles: list[str]) -> User:
+    cleaned: list[str] = []
+    for role in roles:
+        if role in ROLES and role not in cleaned:
+            cleaned.append(role)
+    target.requested_roles = cleaned
     await db.commit()
     await db.refresh(target)
     return target
@@ -221,7 +253,7 @@ def modeler_payload(user: User) -> dict[str, Any]:
         "telegram": user.contact_telegram or user.telegram_username,
         "email": user.contact_email or user.email,
         "bio": user.modeler_bio or "",
-        "specialties": [str(item) for item in specialties][:8],
+        "specialties": [str(item) for item in specialties][:40],
         "portfolio_url": user.portfolio_url,
     }
 
@@ -243,6 +275,7 @@ __all__ = [
     "UserError",
     "ROLES",
     "ROLE_ADMIN",
+    "ROLE_GUEST",
     "ROLE_MODELER",
     "ROLE_STAFF",
     "ROLE_STUDENT",
@@ -252,6 +285,7 @@ __all__ = [
     "list_users_admin",
     "modeler_payload",
     "set_active",
+    "set_requested_roles",
     "set_role",
     "set_roles",
     "update_profile",

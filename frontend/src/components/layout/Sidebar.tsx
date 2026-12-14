@@ -20,8 +20,10 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
     `sidebar-link${isActive ? ' is-active' : ''}`
 
   const roles = me?.user.roles ?? (me ? [me.user.role] : [])
-  const canWorkshop =
-    roles.includes('admin') || roles.includes('printer') || me?.user.role === 'printer'
+  const isAdmin = roles.includes('admin') || me?.user.role === 'admin'
+  const isPrinter = roles.includes('printer') || me?.user.role === 'printer'
+  const canWorkshop = isAdmin || isPrinter
+  const workshopReason = isPrinter ? 'вы печатник' : 'вы администратор'
 
   return (
     <aside className={`sidebar${open ? ' is-open' : ''}`}>
@@ -53,10 +55,17 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
             <NavLink to="/workshop" end className={linkClass} onClick={onClose}>
               <PrinterIcon size={19} />
               <span>Мастерская</span>
+              <small className="sidebar-link-why">{workshopReason}</small>
             </NavLink>
             <NavLink to="/workshop/materials" className={linkClass} onClick={onClose}>
               <PaintIcon size={19} />
               <span>Мои пластики</span>
+              <small className="sidebar-link-why">{workshopReason}</small>
+            </NavLink>
+            <NavLink to="/printers" className={linkClass} onClick={onClose}>
+              <PrinterIcon size={19} />
+              <span>Мои принтеры</span>
+              <small className="sidebar-link-why">{workshopReason}</small>
             </NavLink>
           </>
         ) : null}
@@ -64,14 +73,11 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
           <UserIcon size={19} />
           <span>Моделисты</span>
         </NavLink>
-        <NavLink to="/profile" className={linkClass} onClick={onClose}>
-          <UserIcon size={19} />
-          <span>Профиль</span>
-        </NavLink>
-        {me?.user.role === 'admin' || roles.includes('admin') ? (
+        {isAdmin ? (
           <NavLink to="/admin" className={linkClass} onClick={onClose}>
             <ShieldIcon size={19} />
             <span>Админка</span>
+            <small className="sidebar-link-why">вы администратор</small>
           </NavLink>
         ) : null}
       </nav>

@@ -3,26 +3,16 @@ import { Link } from 'react-router-dom'
 import { materialsApi, modelersApi } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
 import { FALLBACK_CATALOG, AVAILABLE_PALETTE } from '../../data/materials'
-import { formatNumber, formatRub } from '../../data/labels'
 import type { MaterialsCatalog, Modeler } from '../../types'
+import { FilamentSpool } from '../../components/ui/FilamentSpool'
 import {
   ArrowRightIcon,
   CheckIcon,
-  ClockIcon,
-  CoinsIcon,
   CubeIcon,
-  FileIcon,
   PrinterIcon,
   UploadIcon,
   UserIcon,
-  WeightIcon,
 } from '../../components/ui/icons'
-
-const STOCK_LABELS: Record<string, string> = {
-  in_stock: 'в наличии',
-  low: 'мало',
-  out: 'нет',
-}
 
 const FEATURED_CODES = ['PLA', 'PETG', 'ASA', 'TPU']
 
@@ -45,8 +35,13 @@ export function Landing() {
 
   const cta = me ? '/order/new' : '/login'
   const availableMaterials = useMemo(
-    () => catalog.materials.filter((material) => AVAILABLE_PALETTE[material.code]),
-    [catalog.materials],
+    () =>
+      catalog.materials.filter(
+        (material) =>
+          Boolean(catalog.palettes?.[material.code]?.length) ||
+          Boolean(AVAILABLE_PALETTE[material.code]),
+      ),
+    [catalog.materials, catalog.palettes],
   )
   const inStock = useMemo(
     () => availableMaterials.filter((material) => material.in_stock).length,
@@ -168,25 +163,31 @@ export function Landing() {
             </Link>
           </div>
           <ul className="l-material-list">
-            {featuredMaterials.map((material) => (
-              <li key={material.code}>
-                <span
-                  className={`l-stock-dot${catalogReady ? ` stock-${material.stock_status}` : ''}`}
-                />
-                <div className="l-material-name">
-                  <strong>{material.label}</strong>
-                  <small>
-                    {formatRub(material.price_per_kg_rub)}/кг
-                  </small>
-                </div>
-                <div className="l-material-right">
-                  <span className={`l-stock-badge stock-${material.stock_status}`}>
-                    {catalogReady ? STOCK_LABELS[material.stock_status] : 'нет данных'}
-                  </span>
-                  <small>{catalogReady ? `${formatNumber(material.stock_g)} г` : 'остаток не загружен'}</small>
-                </div>
-              </li>
-            ))}
+            {featuredMaterials.map((material) => {
+              const shared = catalog.palettes?.[material.code]
+              const colors = shared?.length
+                ? shared
+                : catalog.colors.filter((color) =>
+                    AVAILABLE_PALETTE[material.code]?.includes(color.code),
+                  )
+              return (
+                <li key={material.code}>
+                  <div className="l-material-name">
+                    <strong>{material.label}</strong>
+                  </div>
+                  <div className="l-material-spools">
+                    {colors.map((color) => (
+                      <FilamentSpool
+                        key={color.code}
+                        color={color.hex}
+                        size={26}
+                        title={color.label}
+                      />
+                    ))}
+                  </div>
+                </li>
+              )
+            })}
           </ul>
         </article>
 
@@ -236,52 +237,6 @@ export function Landing() {
           )}
         </article>
 
-        <article className="card l-card">
-          <div className="l-card-head">
-            <div>
-              <h2>Как считается цена</h2>
-            </div>
-            <CoinsIcon size={20} />
-          </div>
-          <ul className="l-economy">
-            <li>
-              <span className="l-econ-icon">
-                <WeightIcon size={17} />
-              </span>
-              <div>
-                <strong>Материал по весу</strong>
-                <small>Цена за килограмм из карточки склада</small>
-              </div>
-            </li>
-            <li>
-              <span className="l-econ-icon">
-                <ClockIcon size={17} />
-              </span>
-              <div>
-                <strong>Время печати</strong>
-                <small>{formatRub(catalog.machine_hour_rub)} за час оборудования</small>
-              </div>
-            </li>
-            <li>
-              <span className="l-econ-icon">
-                <CoinsIcon size={17} />
-              </span>
-              <div>
-                <strong>Оплата печатнику</strong>
-                <small>Платформа считает цену, а деньги вы передаёте печатнику напрямую</small>
-              </div>
-            </li>
-            <li>
-              <span className="l-econ-icon">
-                <FileIcon size={17} />
-              </span>
-              <div>
-                <strong>Своя катушка</strong>
-                <small>Пластик не оплачивается, платите только за работу</small>
-              </div>
-            </li>
-          </ul>
-        </article>
       </section>
     </div>
   )

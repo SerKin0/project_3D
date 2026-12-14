@@ -12,7 +12,7 @@ import {
   formatWeight,
   plural,
 } from '../../data/labels'
-import { FALLBACK_CATALOG, AVAILABLE_PALETTE, availablePalette } from '../../data/materials'
+import { FALLBACK_CATALOG, availablePalette } from '../../data/materials'
 import { printerFit, printerSizeLabel } from '../../data/printers'
 import type {
   ColorOption,
@@ -271,8 +271,7 @@ export function NewOrder() {
 
   const defaultAssignment = useCallback(
     (file: ModelFile) => {
-      const material =
-        file.material && AVAILABLE_PALETTE[file.material] ? file.material : 'PLA'
+      const material = file.material && paletteFor(file.material).length ? file.material : 'PLA'
       const palette = paletteFor(material)
       const color =
         file.color && palette.some((item) => item.code === file.color)
@@ -891,7 +890,7 @@ export function NewOrder() {
                                 assignFile(file.id, assignmentFor(file).material, color.code)
                               }
                             >
-                              <FilamentSpool color={color.hex} size={22} />
+                              <FilamentSpool color={color.hex} size={30} />
                             </button>
                           ))}
                           <div className="stepper file-qty" title="Количество копий">
@@ -923,19 +922,27 @@ export function NewOrder() {
                           </div>
                         </div>
                         {file.ext === '.3mf' && file.colors.length > 1 ? (
-                          <label className="file-show-colors">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(showFileColors[file.id])}
-                              onChange={() =>
-                                setShowFileColors((current) => ({
-                                  ...current,
-                                  [file.id]: !current[file.id],
-                                }))
-                              }
-                            />
-                            Посмотреть цвет в файле
-                          </label>
+                          <>
+                            <label className="file-show-colors">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(showFileColors[file.id])}
+                                onChange={() =>
+                                  setShowFileColors((current) => ({
+                                    ...current,
+                                    [file.id]: !current[file.id],
+                                  }))
+                                }
+                              />
+                              Посмотреть цвет в файле
+                            </label>
+                            {showFileColors[file.id] ? (
+                              <small className="file-show-colors-note">
+                                Если у печатника нет филамента нужного цвета, будет использован
+                                цвет, выбранный для файла по умолчанию.
+                              </small>
+                            ) : null}
+                          </>
                         ) : null}
                       </div>
                       {file.parts.length ? (
@@ -1033,7 +1040,7 @@ export function NewOrder() {
                           aria-pressed={assignment.color === color.code}
                           onClick={() => assignFile(file.id, assignment.material, color.code)}
                         >
-                          <FilamentSpool color={color.hex} size={20} />
+                          <FilamentSpool color={color.hex} size={26} />
                         </button>
                       ))}
                     </div>
@@ -1050,18 +1057,6 @@ export function NewOrder() {
                 <p>Можно оставить как есть: значения уже подобраны по назначению.</p>
               </div>
               <span className="step-chip">необязательно</span>
-            </div>
-
-            <div className="field">
-              <label htmlFor="order-title">Название заявки</label>
-              <input
-                id="order-title"
-                className="input"
-                placeholder="Например: корпус датчика v2"
-                value={form.title}
-                maxLength={255}
-                onChange={(event) => update('title', event.target.value)}
-              />
             </div>
 
             <p className="hint">

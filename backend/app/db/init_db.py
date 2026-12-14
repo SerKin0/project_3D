@@ -47,6 +47,7 @@ DEFAULT_PRINTERS = [
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "users": {
         "roles": "JSON",
+        "requested_roles": "JSON",
         "telegram_username": "VARCHAR(64)",
         "contact_email": "VARCHAR(320)",
         "contact_telegram": "VARCHAR(64)",
@@ -72,6 +73,9 @@ _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     },
     "spools": {
         "payout_rub": "INTEGER DEFAULT 0",
+    },
+    "printers": {
+        "owner_id": "INTEGER",
     },
 }
 
@@ -121,6 +125,9 @@ async def init_db() -> None:
             changed = False
             if not isinstance(user.roles, list):
                 user.roles = normalize_roles([user.role])
+                changed = True
+            if not isinstance(user.requested_roles, list):
+                user.requested_roles = []
                 changed = True
             if not isinstance(user.modeler_specialties, list):
                 user.modeler_specialties = []

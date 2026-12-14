@@ -1,4 +1,4 @@
-export type Role = 'student' | 'staff' | 'modeler' | 'printer' | 'admin'
+export type Role = 'guest' | 'student' | 'staff' | 'modeler' | 'printer' | 'admin'
 export type OrderStatus = 'new' | 'accepted' | 'printing' | 'done' | 'rejected' | 'cancelled'
 export type Billing = 'spool' | 'manual'
 export type SpoolMode = 'exchange' | 'print'
@@ -11,6 +11,7 @@ export interface User {
   avatar_url: string | null
   role: Role
   roles: Role[]
+  requested_roles: Role[]
   telegram_username: string | null
   contact_email: string | null
   contact_telegram: string | null
@@ -282,6 +283,7 @@ export interface OrderEvent {
 export interface Printer {
   id: number
   name: string
+  owner_id: number | null
   owner_name: string
   build_x: number
   build_y: number
@@ -353,7 +355,7 @@ export interface AdminUser {
 
 export interface PrinterInput {
   name: string
-  owner_name: string
+  owner_id: number | null
   build_x: number
   build_y: number
   build_z: number

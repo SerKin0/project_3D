@@ -1,6 +1,7 @@
 import type { Role } from '../types'
 
 export const ROLE_LABELS: Record<Role, string> = {
+  guest: 'Гость',
   student: 'Студент',
   staff: 'Сотрудник',
   modeler: '3D-моделист',
@@ -85,7 +86,7 @@ export function roleLabel(role: string): string {
 
 export function rolesLabel(roles: string[] | undefined, fallback: string): string {
   if (!roles?.length) return roleLabel(fallback)
-  const priority: Role[] = ['admin', 'staff', 'printer', 'modeler', 'student']
+  const priority: Role[] = ['admin', 'staff', 'printer', 'modeler', 'student', 'guest']
   const ordered = priority.filter((role) => roles.includes(role))
   return ordered.map(roleLabel).join(' · ')
 }

@@ -907,33 +907,6 @@ export function OrderDetail() {
             ) : null}
           </section>
 
-          <section className="card summary-card">
-            <h2>Как это будет</h2>
-            <ul className="summary-list">
-              <li>
-                <PrinterIcon size={17} />
-                <div>
-                  <strong>Проверка и очередь</strong>
-                  <span>Печатник проверит меш и размещение</span>
-                </div>
-              </li>
-              <li>
-                <ClockIcon size={17} />
-                <div>
-                  <strong>Срок</strong>
-                  <span>{order.deadline ? `к ${formatDate(order.deadline)}` : 'зависит от загрузки'}</span>
-                </div>
-              </li>
-              <li>
-                <WeightIcon size={17} />
-                <div>
-                  <strong>Выдача</strong>
-                  <span>Кафедра или колливинг ННГУ</span>
-                </div>
-              </li>
-            </ul>
-          </section>
-
           {isAdmin ? (
             <section className="card admin-order-card">
               <div className="section-head">

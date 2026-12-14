@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { formatApiError, modelersApi } from '../../api/client'
 import type { Modeler } from '../../types'
+import { findSoftware } from '../../data/software'
 import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorBanner, Spinner } from '../../components/ui/Feedback'
+import { SoftwareLogo } from '../../components/ui/SoftwareLogo'
 import { CubeIcon } from '../../components/ui/icons'
 
 export function Modelers() {
@@ -57,11 +59,15 @@ export function Modelers() {
 
               {modeler.specialties.length ? (
                 <div className="chip-row">
-                  {modeler.specialties.map((item) => (
-                    <span className="chip is-static" key={item}>
-                      {item}
-                    </span>
-                  ))}
+                  {modeler.specialties.map((item) => {
+                    const software = findSoftware(item)
+                    return (
+                      <span className="chip is-static" key={item}>
+                        <SoftwareLogo software={software} name={item} size={16} />
+                        {software?.name ?? item}
+                      </span>
+                    )
+                  })}
                 </div>
               ) : null}
 

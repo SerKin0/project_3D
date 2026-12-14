@@ -27,4 +27,5 @@ class AdminUsersOut(BaseModel):
 
 class AdminUserUpdateIn(BaseModel):
     roles: list[RoleName] | None = None
+    requested_roles: list[RoleName] | None = None
     is_active: bool | None = None

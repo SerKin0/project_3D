@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 import { formatApiError, materialsApi, printerMaterialsApi } from '../../api/client'
-import { FALLBACK_CATALOG, AVAILABLE_PALETTE } from '../../data/materials'
+import { FALLBACK_CATALOG } from '../../data/materials'
 import { plural } from '../../data/labels'
 import type {
   ColorOption,
@@ -58,6 +58,7 @@ interface SheetProps {
   error: string
   onClose: () => void
   onPick: (material: Material, color: ColorOption) => void
+  onRemove: (item: PrinterMaterialItem) => void
 }
 
 function MaterialSheet({
@@ -71,6 +72,7 @@ function MaterialSheet({
   error,
   onClose,
   onPick,
+  onRemove,
 }: SheetProps) {
   const [step, setStep] = useState<1 | 2>(1)
   const [selected, setSelected] = useState<Material | null>(null)
@@ -82,11 +84,8 @@ function MaterialSheet({
     const initial = initialMaterial
       ? materials.find((material) => material.code === initialMaterial)
       : null
-    const allowed = Boolean(
-      initial && (palettes[initial.code]?.length || AVAILABLE_PALETTE[initial.code]),
-    )
-    setSelected(allowed && initial ? initial : null)
-    setStep(allowed ? 2 : 1)
+    setSelected(initial ?? null)
+    setStep(initial ? 2 : 1)
     const timer = window.setTimeout(() => closeRef.current?.focus(), 50)
     return () => window.clearTimeout(timer)
   }, [open, initialMaterial, materials])
@@ -126,7 +125,6 @@ function MaterialSheet({
   const groups = useMemo(() => {
     const map = new Map<string, { code: string; label: string; items: Material[] }>()
     for (const material of materials) {
-      if (!(palettes[material.code]?.length ?? 0) && !AVAILABLE_PALETTE[material.code]) continue
       const code = material.group || 'other'
       const group = map.get(code) ?? {
         code,
@@ -137,7 +135,7 @@ function MaterialSheet({
       map.set(code, group)
     }
     return [...map.values()]
-  }, [materials, palettes])
+  }, [materials])
 
   const ownedCounts = useMemo(() => {
     const result = new Map<string, number>()
@@ -162,11 +160,7 @@ function MaterialSheet({
   const sharedByCode = new Map(
     (selected ? palettes[selected.code] ?? [] : []).map((color) => [color.code, color]),
   )
-  const paletteColors = selected
-    ? palettes[selected.code]?.length
-      ? palettes[selected.code]
-      : colors.filter((color) => AVAILABLE_PALETTE[selected.code]?.includes(color.code))
-    : colors
+  const paletteColors = colors
 
   return createPortal(
     <div className="inv-sheet-backdrop" onClick={onClose}>
@@ -266,13 +260,19 @@ function MaterialSheet({
               <div className="inv-palette-head">
                 <div>
                   <strong>Палитра мастерской</strong>
-                  <span>Нажмите на цвет, он сразу появится в наличии</span>
+                  <span>Нажмите на цвет, чтобы добавить или убрать его из наличия</span>
                 </div>
                 <span className="inv-palette-count">{paletteColors.length} цветов</span>
               </div>
               <div className="inv-palette-grid">
                 {paletteColors.map((color) => {
                   const owned = selectedCodes.has(color.code)
+                  const ownedEntry = owned
+                    ? entries.find(
+                        (item) =>
+                          item.material === selected?.code && item.color_code === color.code,
+                      )
+                    : undefined
                   const shared = sharedByCode.get(color.code)
                   const busy = savingColor === color.code
                   return (
@@ -280,12 +280,15 @@ function MaterialSheet({
                       type="button"
                       key={color.code}
                       className={`inv-palette-color${owned ? ' is-owned' : ''}`}
-                      disabled={owned || Boolean(savingColor)}
+                      disabled={Boolean(savingColor)}
+                      title={owned ? 'Нажмите, чтобы убрать цвет' : 'Добавить цвет'}
                       onClick={() => {
-                        if (selected) onPick(selected, color)
+                        if (!selected) return
+                        if (ownedEntry) onRemove(ownedEntry)
+                        else onPick(selected, color)
                       }}
                       aria-label={
-                        owned ? `${color.label} уже добавлен` : `Добавить ${color.label}`
+                        owned ? `Убрать ${color.label} из наличия` : `Добавить ${color.label}`
                       }
                     >
                       <span
@@ -338,11 +341,7 @@ export function WorkshopMaterials() {
     setError('')
     try {
       const library = await printerMaterialsApi.list()
-      setItems(
-        library.items.filter((item) =>
-          AVAILABLE_PALETTE[item.material]?.includes(item.color_code),
-        ),
-      )
+      setItems(library.items)
     } catch (failure) {
       setError(formatApiError(failure))
     } finally {
@@ -456,8 +455,6 @@ export function WorkshopMaterials() {
         ),
         created,
       ])
-      setSheetOpen(false)
-      setInitialMaterial(null)
       push(`${material.label} · ${color.label}: теперь в наличии`, 'success')
     } catch (failure) {
       setSheetError(formatApiError(failure))
@@ -638,6 +635,7 @@ export function WorkshopMaterials() {
         error={sheetError}
         onClose={closeSheet}
         onPick={(material, color) => void addColor(material, color)}
+        onRemove={(item) => void removeColor(item)}
       />
     </div>
   )

@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-RoleName = Literal["student", "staff", "modeler", "printer", "admin"]
+RoleName = Literal["guest", "student", "staff", "modeler", "printer", "admin"]
 
 
 class UserOut(BaseModel):
@@ -17,6 +17,7 @@ class UserOut(BaseModel):
     avatar_url: str | None = None
     role: str
     roles: list[str] = Field(default_factory=list)
+    requested_roles: list[str] = Field(default_factory=list)
     telegram_username: str | None = None
     contact_email: str | None = None
     contact_telegram: str | None = None
@@ -53,8 +54,9 @@ class ProfileUpdateIn(BaseModel):
     contact_email: str | None = Field(None, max_length=320)
     contact_telegram: str | None = Field(None, max_length=64)
     modeler_bio: str | None = Field(None, max_length=1200)
-    modeler_specialties: list[str] | None = Field(None, max_length=8)
+    modeler_specialties: list[str] | None = Field(None, max_length=40)
     portfolio_url: str | None = Field(None, max_length=512)
+    roles: list[RoleName] | None = None
 
 
 class RoleUpdateIn(BaseModel):

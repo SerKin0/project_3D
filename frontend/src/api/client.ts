@@ -95,6 +95,7 @@ export const usersApi = {
     modeler_bio?: string | null
     modeler_specialties?: string[] | null
     portfolio_url?: string | null
+    roles?: Role[]
   }) => api<Me>('/users/me', { method: 'PATCH', body: JSON.stringify(payload) }),
 }
 
@@ -181,6 +182,7 @@ export const ordersApi = {
 
 export const printersApi = {
   list: (admin = false) => api<Printer[]>(`/printers${admin ? '?admin=true' : ''}`),
+  mine: () => api<Printer[]>('/printers/mine'),
 }
 
 export const spoolsApi = {
@@ -244,8 +246,10 @@ export const adminApi = {
     }>,
   ) => api<OrderDetail>(`/admin/orders/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   users: (q = '') => api<{ items: AdminUser[] }>(`/admin/users?q=${encodeURIComponent(q)}`),
-  updateUser: (id: number, patch: { roles?: Role[]; is_active?: boolean }) =>
-    api<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+  updateUser: (
+    id: number,
+    patch: { roles?: Role[]; requested_roles?: Role[]; is_active?: boolean },
+  ) => api<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
   createPrinter: (payload: PrinterInput) =>
     api<Printer>('/admin/printers', { method: 'POST', body: JSON.stringify(payload) }),
   updatePrinter: (id: number, payload: Partial<PrinterInput>) =>

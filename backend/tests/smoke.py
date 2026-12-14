@@ -273,7 +273,8 @@ with TestClient(app) as client:
         label="login by email",
     )
     assert mail_student["user"]["email"] == "mail.student@example.com", mail_student
-    assert mail_student["user"]["roles"] == ["student"], mail_student
+    assert mail_student["user"]["roles"] == ["guest"], mail_student
+    assert mail_student["user"]["role"] == "guest", mail_student
     assert "balance_rub" not in mail_student, mail_student
     print("  email login:", mail_student["user"]["email"])
     check(client.post("/api/auth/logout"), label="logout after email login")
@@ -376,9 +377,24 @@ with TestClient(app) as client:
         201,
         "add library color",
     )
+    added_custom_color = check(
+        client.post(
+            "/api/workshop/materials",
+            json={"material": "ABS", "color_code": "red"},
+        ),
+        201,
+        "add non-basic library color",
+    )
     palette_catalog = check(client.get("/api/materials"), label="catalog with palette")
     palette = {color["code"] for color in palette_catalog["palettes"]["PLA"]}
     assert "beige_light" in palette, palette
+    abs_palette = {color["code"] for color in palette_catalog["palettes"]["ABS"]}
+    assert "red" in abs_palette, abs_palette
+    check(
+        client.delete(f"/api/workshop/materials/{added_custom_color['id']}"),
+        204,
+        "remove non-basic library color",
+    )
     check(
         client.post(
             "/api/orders/quote",
@@ -508,6 +524,53 @@ with TestClient(app) as client:
         client.patch("/api/admin/materials/PLA", json={"stock_g": 1234}),
         label="material stock patch",
     )
+
+    # --- Пользователь сам выбирает роли: обычные сразу, админ — через заявку ---
+    check(client.post("/api/auth/demo", json={"role": "student"}), label="student role request")
+    requested_roles = check(
+        client.patch(
+            "/api/users/me",
+            json={
+                "full_name": "Демо-студент",
+                "roles": ["student", "staff", "modeler", "printer", "admin"],
+            },
+        ),
+        label="profile roles request",
+    )
+    assert requested_roles["user"]["roles"] == ["student", "staff", "modeler", "printer"], requested_roles
+    assert requested_roles["user"]["requested_roles"] == ["admin"], requested_roles
+    check(client.post("/api/auth/demo", json={"role": "admin"}), label="admin role approval")
+    pending_users = check(client.get("/api/admin/users"), label="admin users with role request")
+    pending_student = next(
+        item for item in pending_users["items"] if item["user"]["email"] == "student@demo.local"
+    )
+    assert pending_student["user"]["requested_roles"] == ["admin"], pending_student
+    approved_student = check(
+        client.patch(
+            f"/api/admin/users/{pending_student['user']['id']}",
+            json={
+                "roles": ["student", "staff", "modeler", "printer", "admin"],
+                "requested_roles": [],
+            },
+        ),
+        label="approve admin role",
+    )
+    assert "admin" in approved_student["user"]["roles"], approved_student
+    assert approved_student["user"]["requested_roles"] == [], approved_student
+
+    owned_printer = check(
+        client.post(
+            "/api/admin/printers",
+            json={"name": "Flashforge A5M", "owner_id": approved_student["user"]["id"]},
+        ),
+        201,
+        "create printer with user owner",
+    )
+    assert owned_printer["owner_id"] == approved_student["user"]["id"], owned_printer
+    assert owned_printer["owner_name"] == approved_student["user"]["full_name"], owned_printer
+    check(client.post("/api/auth/demo", json={"role": "student"}), label="student checks own printers")
+    my_printers = check(client.get("/api/printers/mine"), label="my printers")
+    assert any(item["id"] == owned_printer["id"] for item in my_printers), my_printers
 
     # --- Отказ печатника с причиной ---
     check(client.post("/api/auth/demo", json={"role": "student"}), label="student for decline")
@@ -660,7 +723,7 @@ with TestClient(app) as client:
         "student order",
     )
     print("  student order:", order4["number"], order4["status"], order4["price_rub"], "₽")
-    assert order4["status"] == "new" and order4["user"]["roles"] == ["student"], order4
+    assert order4["status"] == "new" and order4["user"]["roles"] == ["guest"], order4
     assert order4["quantity"] == 2, order4
     assert [item["id"] for item in order4["files"]] == [upload4["id"]], order4
     assert order4["files"][0]["quantity"] == 2, order4

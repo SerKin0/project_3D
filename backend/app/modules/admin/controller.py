@@ -88,6 +88,10 @@ async def update_user(
     try:
         if payload.roles is not None:
             target = await users_service.set_roles(db, actor, target, list(payload.roles))
+        if payload.requested_roles is not None:
+            target = await users_service.set_requested_roles(
+                db, target, list(payload.requested_roles)
+            )
         if payload.is_active is not None:
             target = await users_service.set_active(db, actor, target, payload.is_active)
     except users_service.UserError as error:

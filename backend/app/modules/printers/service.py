@@ -5,6 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.modules.printers.models import PrinterCreateIn, PrinterUpdateIn
 from app.modules.printers.orm import Printer
+from app.modules.users.orm import User
 from app.services import pricing
 
 
@@ -29,13 +30,37 @@ async def list_printers(db: AsyncSession, include_inactive: bool = False) -> lis
     return list((await db.execute(stmt)).scalars().all())
 
 
+async def list_owner_printers(db: AsyncSession, owner_id: int) -> list[Printer]:
+    stmt = (
+        select(Printer)
+        .where(Printer.owner_id == owner_id)
+        .order_by(Printer.id)
+    )
+    return list((await db.execute(stmt)).scalars().all())
+
+
 async def get_printer(db: AsyncSession, printer_id: int) -> Printer | None:
     return await db.get(Printer, printer_id)
 
 
+async def _resolve_owner(db: AsyncSession, owner_id: int) -> User:
+    owner = await db.get(User, owner_id)
+    if owner is None:
+        raise PrinterError("Пользователь не найден", 404)
+    return owner
+
+
 async def create_printer(db: AsyncSession, payload: PrinterCreateIn) -> Printer:
     materials = _validate_materials(payload.materials)
-    printer = Printer(**payload.model_dump(exclude={"materials"}), materials=materials)
+    printer = Printer(
+        **payload.model_dump(exclude={"materials", "owner_id"}),
+        materials=materials,
+        owner_id=None,
+    )
+    if payload.owner_id is not None:
+        owner = await _resolve_owner(db, payload.owner_id)
+        printer.owner_id = owner.id
+        printer.owner_name = owner.display_name
     db.add(printer)
     await db.commit()
     await db.refresh(printer)
@@ -46,6 +71,16 @@ async def update_printer(db: AsyncSession, printer: Printer, payload: PrinterUpd
     values = payload.model_dump(exclude_unset=True)
     if "materials" in values and values["materials"] is not None:
         values["materials"] = _validate_materials(values["materials"])
+    if "owner_id" in values:
+        owner_id = values.pop("owner_id")
+        if owner_id is None:
+            if printer.owner_id is not None:
+                printer.owner_name = ""
+            printer.owner_id = None
+        else:
+            owner = await _resolve_owner(db, int(owner_id))
+            printer.owner_id = owner.id
+            printer.owner_name = owner.display_name
     for field, value in values.items():
         if value is not None:
             setattr(printer, field, value)

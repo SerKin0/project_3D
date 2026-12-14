@@ -23,6 +23,15 @@ async def list_printers(
     return [PrinterOut.model_validate(printer) for printer in printers]
 
 
+@router.get("/printers/mine", response_model=list[PrinterOut])
+async def list_my_printers(
+    user: CurrentUser,
+    db: AsyncSession = Depends(get_db),
+) -> list[PrinterOut]:
+    printers = await service.list_owner_printers(db, user.id)
+    return [PrinterOut.model_validate(printer) for printer in printers]
+
+
 @router.post("/admin/printers", response_model=PrinterOut, status_code=201)
 async def create_printer(
     payload: PrinterCreateIn,

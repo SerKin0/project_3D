@@ -7,6 +7,7 @@ import {
   formatNumber,
   formatRub,
   formatWeight,
+  roleLabel,
   rolesLabel,
 } from '../../data/labels'
 import { FALLBACK_CATALOG } from '../../data/materials'
@@ -60,6 +61,7 @@ const STATUS_FILTERS: { code: 'all' | OrderStatus; label: string }[] = [
 ]
 
 const ROLE_OPTIONS: { code: Role; label: string }[] = [
+  { code: 'guest', label: 'Гость' },
   { code: 'student', label: 'Студент' },
   { code: 'staff', label: 'Сотрудник' },
   { code: 'modeler', label: 'Моделист' },
@@ -207,10 +209,16 @@ export function Admin() {
       (item.user.email ?? '').toLowerCase().includes(query)
     )
   })
+  const printerOwnerLabel = (printer: Printer) => {
+    const owner = printer.owner_id
+      ? users.find((item) => item.user.id === printer.owner_id)?.user
+      : undefined
+    return owner?.full_name || owner?.email || printer.owner_name || 'владелец не указан'
+  }
   const filteredPrinters = printers.filter((printer) => {
     const query = printerQuery.trim().toLowerCase()
     if (!query) return true
-    return [printer.name, printer.owner_name, printer.notes, ...printer.materials]
+    return [printer.name, printerOwnerLabel(printer), printer.notes, ...printer.materials]
       .join(' ')
       .toLowerCase()
       .includes(query)
@@ -557,6 +565,7 @@ export function Admin() {
           {creatingPrinter || editingPrinter ? (
             <PrinterEditor
               printer={editingPrinter}
+              users={users}
               onCancel={() => {
                 setCreatingPrinter(false)
                 setEditingPrinter(null)
@@ -599,7 +608,7 @@ export function Admin() {
                   </span>
                   <div>
                     <strong>{printer.name}</strong>
-                    <span>{printer.owner_name || 'владелец не указан'}</span>
+                    <span>{printerOwnerLabel(printer)}</span>
                   </div>
                   <span className={`badge ${printer.is_active ? 'badge-done' : 'badge-cancelled'}`}>
                     {printer.is_active ? 'активен' : 'выключен'}
@@ -773,16 +782,45 @@ function UserRow({
   const [busy, setBusy] = useState(false)
 
   const toggleRole = async (role: Role) => {
-    const current = new Set<Role>([...(item.user.roles as Role[]), item.user.role])
-    if (role === 'student') return
-    if (current.has(role)) current.delete(role)
-    else current.add(role)
-    current.add('student')
+    let current = new Set<Role>([...(item.user.roles as Role[]), item.user.role])
+    if (role === 'guest') {
+      current = new Set<Role>(['guest'])
+    } else {
+      current.delete('guest')
+      if (current.has(role)) current.delete(role)
+      else current.add(role)
+      if (current.size === 0) current.add('guest')
+    }
     setBusy(true)
     try {
       const updated = await adminApi.updateUser(item.user.id, { roles: Array.from(current) })
       onUpdated(updated)
       push(`Роли: ${rolesLabel(updated.user.roles, updated.user.role)}`, 'success')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const resolveRequest = async (role: Role, approve: boolean) => {
+    const current = new Set<Role>([...(item.user.roles as Role[]), item.user.role])
+    current.add('student')
+    if (approve) current.add(role)
+    const remaining = (item.user.requested_roles ?? []).filter((code) => code !== role)
+    setBusy(true)
+    try {
+      const updated = await adminApi.updateUser(item.user.id, {
+        roles: Array.from(current),
+        requested_roles: remaining,
+      })
+      onUpdated(updated)
+      push(
+        approve
+          ? `Роль «${roleLabel(role)}» подтверждена`
+          : `Заявка на роль «${roleLabel(role)}» отклонена`,
+        approve ? 'success' : 'info',
+      )
     } catch (failure) {
       push(formatApiError(failure), 'error')
     } finally {
@@ -804,6 +842,7 @@ function UserRow({
   }
 
   const activeRoles = new Set<string>([...(item.user.roles ?? []), item.user.role])
+  const requestedRoles = (item.user.requested_roles ?? []).filter((role) => role !== 'student')
 
   return (
     <div className={`user-row${item.user.is_active ? '' : ' is-blocked'}`}>
@@ -821,12 +860,33 @@ function UserRow({
             key={role.code}
             type="button"
             className={`role-toggle${activeRoles.has(role.code) ? ' is-active' : ''}`}
-            disabled={busy || role.code === 'student'}
-            title={role.code === 'student' ? 'Базовая роль есть у всех' : `Выдать роль «${role.label}»`}
+            disabled={busy}
+            title={`Роль «${role.label}»`}
             onClick={() => void toggleRole(role.code)}
           >
             {role.label}
           </button>
+        ))}
+        {requestedRoles.map((role) => (
+          <span className="role-request" key={role}>
+            <span>Заявка: {roleLabel(role)}</span>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={busy}
+              onClick={() => void resolveRequest(role, true)}
+            >
+              разрешить
+            </button>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={busy}
+              onClick={() => void resolveRequest(role, false)}
+            >
+              отклонить
+            </button>
+          </span>
         ))}
         <button type="button" className="link-btn" disabled={busy} onClick={() => void toggleActive()}>
           {item.user.is_active ? 'заблокировать' : 'разблокировать'}
@@ -928,17 +988,19 @@ function MaterialRow({
 
 function PrinterEditor({
   printer,
+  users,
   onCancel,
   onSaved,
 }: {
   printer: Printer | null
+  users: AdminUser[]
   onCancel: () => void
   onSaved: () => void
 }) {
   const { push } = useToast()
   const [form, setForm] = useState<PrinterInput>({
     name: printer?.name ?? '',
-    owner_name: printer?.owner_name ?? '',
+    owner_id: printer?.owner_id ?? null,
     build_x: printer?.build_x ?? 220,
     build_y: printer?.build_y ?? 220,
     build_z: printer?.build_z ?? 250,
@@ -999,12 +1061,24 @@ function PrinterEditor({
           />
         </label>
         <label className="field">
-          <span>Владелец / место</span>
-          <input
-            className="input"
-            value={form.owner_name}
-            onChange={(event) => setForm({ ...form, owner_name: event.target.value })}
-          />
+          <span>Владелец</span>
+          <select
+            className="select"
+            value={form.owner_id ?? ''}
+            onChange={(event) =>
+              setForm({
+                ...form,
+                owner_id: event.target.value ? Number(event.target.value) : null,
+              })
+            }
+          >
+            <option value="">Не выбран</option>
+            {users.map((item) => (
+              <option key={item.user.id} value={item.user.id}>
+                {item.user.full_name || item.user.email || `Пользователь #${item.user.id}`}
+              </option>
+            ))}
+          </select>
         </label>
         <label className="field">
           <span>Стол X, мм</span>

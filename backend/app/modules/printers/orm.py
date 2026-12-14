@@ -2,10 +2,11 @@
 
 from datetime import datetime, timezone
 
-from sqlalchemy import JSON, Boolean, DateTime, Integer, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
+from app.modules.users.orm import User
 
 
 def utcnow() -> datetime:
@@ -17,6 +18,9 @@ class Printer(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(120))
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     owner_name: Mapped[str] = mapped_column(String(120), default="")
     build_x: Mapped[int] = mapped_column(Integer, default=220)
     build_y: Mapped[int] = mapped_column(Integer, default=220)
@@ -29,6 +33,8 @@ class Printer(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow, server_default=func.now()
     )
+
+    owner: Mapped[User | None] = relationship("User", lazy="selectin")
 
     @property
     def build_volume(self) -> list[int]:

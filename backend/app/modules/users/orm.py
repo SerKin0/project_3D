@@ -7,6 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.base import Base
 
+ROLE_GUEST = "guest"
 ROLE_STUDENT = "student"
 ROLE_STAFF = "staff"
 ROLE_MODELER = "modeler"
@@ -14,10 +15,11 @@ ROLE_PRINTER = "printer"
 ROLE_ADMIN = "admin"
 
 # Порядок важен для выбора «главной» роли в интерфейсе.
-ROLES = (ROLE_STUDENT, ROLE_MODELER, ROLE_PRINTER, ROLE_STAFF, ROLE_ADMIN)
-DEFAULT_ROLES = [ROLE_STUDENT]
+ROLES = (ROLE_GUEST, ROLE_STUDENT, ROLE_MODELER, ROLE_PRINTER, ROLE_STAFF, ROLE_ADMIN)
+DEFAULT_ROLES = [ROLE_GUEST]
 
 ROLE_LABELS = {
+    ROLE_GUEST: "Гость",
     ROLE_STUDENT: "Студент",
     ROLE_MODELER: "3D-моделист",
     ROLE_PRINTER: "Печатник",
@@ -26,7 +28,7 @@ ROLE_LABELS = {
 }
 
 
-def primary_role(roles: list[str] | tuple[str, ...], fallback: str = ROLE_STUDENT) -> str:
+def primary_role(roles: list[str] | tuple[str, ...], fallback: str = ROLE_GUEST) -> str:
     """Самая «сильная» роль из набора, для бейджа и обратной совместимости."""
     present = set(roles)
     for code in reversed(ROLES):
@@ -36,11 +38,15 @@ def primary_role(roles: list[str] | tuple[str, ...], fallback: str = ROLE_STUDEN
 
 
 def normalize_roles(values: list[str] | tuple[str, ...] | None) -> list[str]:
-    """Всегда включает student: любой пользователь может заказывать печать."""
-    cleaned: list[str] = [ROLE_STUDENT]
+    """Гость — роль по умолчанию; она не совмещается с другими ролями."""
+    cleaned: list[str] = []
     for value in values or []:
         if value in ROLES and value not in cleaned:
             cleaned.append(value)
+    if not cleaned:
+        return [ROLE_GUEST]
+    if len(cleaned) > 1 and ROLE_GUEST in cleaned:
+        cleaned.remove(ROLE_GUEST)
     return cleaned
 
 
@@ -60,8 +66,9 @@ class User(Base):
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
     # Главная роль хранится для совместимости и сортировки; полный набор — в roles.
-    role: Mapped[str] = mapped_column(String(20), default=ROLE_STUDENT, index=True)
+    role: Mapped[str] = mapped_column(String(20), default=ROLE_GUEST, index=True)
     roles: Mapped[list] = mapped_column(JSON, default=lambda: list(DEFAULT_ROLES))
+    requested_roles: Mapped[list] = mapped_column(JSON, default=list)
 
     # Контакты для страницы моделистов и связи печатника с заказчиком.
     contact_email: Mapped[str | None] = mapped_column(String(320), nullable=True)
@@ -108,6 +115,7 @@ class User(Base):
 __all__ = [
     "DEFAULT_ROLES",
     "ROLE_ADMIN",
+    "ROLE_GUEST",
     "ROLE_LABELS",
     "ROLE_MODELER",
     "ROLE_PRINTER",

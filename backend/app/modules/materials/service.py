@@ -260,7 +260,7 @@ async def remove_printer_material(
 
 
 async def shared_palettes(db: AsyncSession) -> dict[str, list[dict]]:
-    """Палитра доступных филаментов: фиксированный набор тип + цвет."""
+    """Объединённая палитра всех активных печатников по типам пластика."""
     rows = (
         await db.execute(
             select(
@@ -273,34 +273,47 @@ async def shared_palettes(db: AsyncSession) -> dict[str, list[dict]]:
             .group_by(PrinterMaterial.material, PrinterMaterial.color_code)
         )
     ).all()
-    counts = {
-        (str(material), str(color_code)): int(printers or 0)
-        for material, color_code, printers in rows
-    }
 
     palettes: dict[str, list[dict]] = {}
-    for material, codes in pricing.AVAILABLE_PALETTE.items():
-        entries: list[dict] = []
-        for code in codes:
-            color = COLOR_BY_CODE.get(code)
-            if color is None:
-                continue
-            entries.append(
-                {
-                    "code": code,
-                    "label": color["label"],
-                    "hex": color["hex"],
-                    "printers": counts.get((material, code), 0),
-                }
-            )
-        if entries:
-            palettes[material] = entries
+    for material, color_code, printers in rows:
+        color = COLOR_BY_CODE.get(color_code)
+        if material not in pricing.MATERIALS or color is None:
+            continue
+        palettes.setdefault(material, []).append(
+            {
+                "code": color_code,
+                "label": color["label"],
+                "hex": color["hex"],
+                "printers": int(printers or 1),
+            }
+        )
+    for colors in palettes.values():
+        colors.sort(key=lambda item: (COLOR_ORDER.get(item["code"], 10_000), item["label"]))
     return palettes
 
 
 async def color_available(db: AsyncSession, material: str, color_code: str) -> bool:
-    """True, если пара «материал + цвет» входит в доступный набор филаментов."""
-    return pricing.color_available(material, color_code)
+    """True, если цвет есть в общей палитре типа.
+
+    Пока библиотека типа пуста, разрешаем все цвета каталога — иначе новый
+    тип нельзя было бы заказать до заполнения полки.
+    """
+    codes = set(
+        (
+            await db.execute(
+                select(PrinterMaterial.color_code)
+                .join(User, User.id == PrinterMaterial.owner_id)
+                .where(
+                    PrinterMaterial.material == material,
+                    User.is_active.is_(True),
+                )
+                .distinct()
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return not codes or color_code in codes
 
 
 async def seed_demo_library(db: AsyncSession, owner_id: int) -> None:

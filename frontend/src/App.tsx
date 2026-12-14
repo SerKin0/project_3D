@@ -13,6 +13,7 @@ import { Admin } from './pages/Admin/Admin'
 import { Modelers } from './pages/Modelers/Modelers'
 import { Workshop } from './pages/Workshop/Workshop'
 import { WorkshopMaterials } from './pages/Workshop/WorkshopMaterials'
+import { MyPrinters } from './pages/Printers/MyPrinters'
 import { NotFound } from './pages/NotFound'
 
 function FullPageLoader() {
@@ -105,6 +106,14 @@ export default function App() {
                   <RequireWorkshop>
                     <WorkshopMaterials />
                   </RequireWorkshop>
+                }
+              />
+              <Route
+                path="printers"
+                element={
+                  <RequireAuth>
+                    <MyPrinters />
+                  </RequireAuth>
                 }
               />
               <Route

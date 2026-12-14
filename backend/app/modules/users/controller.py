@@ -46,6 +46,7 @@ async def update_me(
             modeler_bio=payload.modeler_bio,
             modeler_specialties=payload.modeler_specialties,
             portfolio_url=payload.portfolio_url,
+            roles=payload.roles,
         )
     except service.UserError as error:
         raise HTTPException(status_code=error.status_code, detail=error.message) from error
