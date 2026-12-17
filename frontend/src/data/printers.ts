@@ -1,4 +1,67 @@
-import type { ModelFile, Printer } from '../types'
+import type { ModelFile, Printer, PrinterInput } from '../types'
+import { FALLBACK_CATALOG } from './materials'
+
+export const PRINTER_TECHNOLOGIES = [
+  'FDM',
+  'FFF',
+  'SLA',
+  'DLP',
+  'LCD',
+  'SLS',
+  'SLM',
+  'MJF',
+  'PolyJet',
+  'LOM',
+] as const
+
+export function derivePrinterMaterials(
+  technology: string,
+  maxNozzleTempC: number | null,
+  enclosed: boolean,
+  chamberHeater: boolean,
+): string[] {
+  const tech = (technology || 'FDM').trim().toUpperCase()
+  if (tech === 'FDM' || tech === 'FFF') {
+    return FALLBACK_CATALOG.materials
+      .filter(
+        (material) =>
+          material.code !== 'RESIN' &&
+          material.nozzle_temp_c != null &&
+          (!material.chamber_required || enclosed || chamberHeater) &&
+          (maxNozzleTempC == null || material.nozzle_temp_c <= maxNozzleTempC),
+      )
+      .map((material) => material.code)
+  }
+  if (['SLA', 'DLP', 'LCD', 'POLYJET'].includes(tech)) {
+    return FALLBACK_CATALOG.materials.some((material) => material.code === 'RESIN')
+      ? ['RESIN']
+      : []
+  }
+  if (tech === 'SLS' || tech === 'MJF') {
+    return ['PA', 'TPU', 'PC'].filter((code) =>
+      FALLBACK_CATALOG.materials.some((material) => material.code === code),
+    )
+  }
+  return []
+}
+
+export function printerHourCost(
+  form: Pick<
+    PrinterInput,
+    | 'power_w'
+    | 'electricity_price_per_kwh'
+    | 'depreciation_per_hour'
+    | 'maintenance_per_hour'
+    | 'other_per_hour'
+  >,
+): number {
+  const value =
+    ((Number(form.power_w) || 0) / 1000) * (Number(form.electricity_price_per_kwh) || 0) +
+    (Number(form.depreciation_per_hour) || 0) +
+    (Number(form.maintenance_per_hour) || 0) +
+    (Number(form.other_per_hour) || 0)
+  return Math.round(value * 100) / 100
+}
 
 export interface FitResult {
   fits: boolean

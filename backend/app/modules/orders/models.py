@@ -50,11 +50,28 @@ class FilePartOut(BaseModel):
     quantity: int = 1
 
 
+class FileSettingsIn(BaseModel):
+    file_id: int
+    quality: str = Field("standard", max_length=20)
+    infill_pct: int = Field(15, ge=5, le=100)
+    postprocessing: list[str] = Field(default_factory=list, max_length=10)
+
+
+class FileSettingsOut(BaseModel):
+    file_id: int
+    quality: str
+    infill_pct: int
+    postprocessing: list[str] = Field(default_factory=list)
+
+
 class FileQuoteOut(BaseModel):
     file_id: int
     name: str
     material: str
     color: str
+    quality: str = "standard"
+    infill_pct: int = 15
+    postprocessing: list[str] = Field(default_factory=list)
     quantity: int = 1
     weight_g: float | None = None
     price_rub: int = 0
@@ -77,6 +94,8 @@ class OrderDraftIn(BaseModel):
     color_map: list[ColorMapIn] = Field(default_factory=list, max_length=64)
     # Материал и цвет каждой модели (по file_id).
     file_materials: list[FileMaterialIn] = Field(default_factory=list, max_length=30)
+    # Точные настройки каждой модели (по file_id).
+    file_settings: list[FileSettingsIn] = Field(default_factory=list, max_length=30)
     # Выбранные детали 3MF: позволяют исключить часть файла из заказа.
     file_parts: list[FilePartIn] = Field(default_factory=list, max_length=200)
 
@@ -116,6 +135,7 @@ class QuoteOut(BaseModel):
     multicolor: bool = False
     part_map: list[FilePartOut] = Field(default_factory=list)
     file_costs: list[FileQuoteOut] = Field(default_factory=list)
+    file_settings: list[FileSettingsOut] = Field(default_factory=list)
 
 
 class OrderCreateIn(OrderDraftIn):

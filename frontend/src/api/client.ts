@@ -127,6 +127,8 @@ export const printerMaterialsApi = {
 export const filesApi = {
   staged: () => api<ModelFile[]>('/files/staged'),
   remove: (id: number) => api<void>(`/files/${id}`, { method: 'DELETE' }),
+  duplicate: (id: number) =>
+    api<ModelFile>(`/files/${id}/duplicate`, { method: 'POST' }),
   contentUrl: (id: number) => `${API_BASE}/files/${id}/content`,
   previewUrl: (id: number) => `${API_BASE}/files/${id}/preview`,
   uploadPreview: (id: number, png: Blob) =>
@@ -183,6 +185,11 @@ export const ordersApi = {
 export const printersApi = {
   list: (admin = false) => api<Printer[]>(`/printers${admin ? '?admin=true' : ''}`),
   mine: () => api<Printer[]>('/printers/mine'),
+  createMine: (payload: PrinterInput) =>
+    api<Printer>('/printers/mine', { method: 'POST', body: JSON.stringify(payload) }),
+  updateMine: (id: number, payload: Partial<PrinterInput>) =>
+    api<Printer>(`/printers/mine/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+  deleteMine: (id: number) => api<void>(`/printers/mine/${id}`, { method: 'DELETE' }),
 }
 
 export const spoolsApi = {

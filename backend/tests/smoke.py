@@ -844,6 +844,135 @@ with TestClient(app) as client:
     assert group["multicolor"] is True, group
     assert {item["hex"] for item in group["colors"]} == {"#00ff00", "#0000ff"}, group
 
+    # --- Дублирование файла и индивидуальные настройки печати ---
+    base_file = check(
+        client.post(
+            "/api/files",
+            files={"file": ("variant.stl", CUBE_STL.encode(), "model/stl")},
+        ),
+        201,
+        "upload for duplicate",
+    )
+    copy_file = check(
+        client.post(f"/api/files/{base_file['id']}/duplicate"),
+        201,
+        "duplicate staged file",
+    )
+    assert copy_file["id"] != base_file["id"], copy_file
+    assert copy_file["volume_mm3"] == base_file["volume_mm3"], copy_file
+    duplicate_settings = [
+        {
+            "file_id": base_file["id"],
+            "quality": "draft",
+            "infill_pct": 10,
+            "postprocessing": [],
+        },
+        {
+            "file_id": copy_file["id"],
+            "quality": "fine",
+            "infill_pct": 40,
+            "postprocessing": ["sanding"],
+        },
+    ]
+    duplicate_quote = check(
+        client.post(
+            "/api/orders/quote",
+            json={
+                "file_ids": [base_file["id"], copy_file["id"]],
+                "material": "PLA",
+                "color": "black",
+                "quality": "standard",
+                "infill_pct": 10,
+                "quantity": 1,
+                "quantities": [1, 1],
+                "file_settings": duplicate_settings,
+            },
+        ),
+        label="quote with per-file settings",
+    )
+    quote_settings = {item["file_id"]: item for item in duplicate_quote["file_settings"]}
+    assert quote_settings[base_file["id"]]["quality"] == "draft", quote_settings
+    assert quote_settings[copy_file["id"]]["postprocessing"] == ["sanding"], quote_settings
+    duplicate_order = check(
+        client.post(
+            "/api/orders",
+            json={
+                "file_ids": [base_file["id"], copy_file["id"]],
+                "title": "Two variants",
+                "material": "PLA",
+                "color": "black",
+                "quality": "standard",
+                "infill_pct": 10,
+                "quantity": 1,
+                "quantities": [1, 1],
+                "file_settings": duplicate_settings,
+            },
+        ),
+        201,
+        "create order with duplicated file",
+    )
+    order_files = {item["id"]: item for item in duplicate_order["files"]}
+    assert order_files[base_file["id"]]["quality"] == "draft", order_files
+    assert order_files[copy_file["id"]]["infill_pct"] == 40, order_files
+    assert order_files[copy_file["id"]]["postprocessing"] == ["sanding"], order_files
+
+    # --- Свой принтер с характеристиками ---
+    own_printer = check(
+        client.post(
+            "/api/printers/mine",
+            json={
+                "name": "Flashforge A5M",
+                "manufacturer": "Flashforge",
+                "technology": "FDM",
+                "multicolor": True,
+                "multicolor_system": "AMS",
+                "color_count": 4,
+                "tool_changer": False,
+                "nozzle_count": 1,
+                "build_x": 220,
+                "build_y": 220,
+                "build_z": 250,
+                "max_nozzle_temp_c": 280,
+                "enclosed": True,
+                "chamber_heater": False,
+                "materials": ["PLA"],
+            },
+        ),
+        201,
+        "create own printer",
+    )
+    assert own_printer["manufacturer"] == "Flashforge", own_printer
+    assert own_printer["color_count"] == 4 and own_printer["enclosed"] is True, own_printer
+    assert "PLA" in own_printer["materials"] and "RESIN" not in own_printer["materials"], own_printer
+    assert own_printer["hour_cost_rub"] > 0, own_printer
+    own_sla_printer = check(
+        client.post(
+            "/api/printers/mine",
+            json={"name": "Formlabs Form 3", "technology": "SLA"},
+        ),
+        201,
+        "create own SLA printer",
+    )
+    assert own_sla_printer["materials"] == ["RESIN"], own_sla_printer
+    check(
+        client.delete(f"/api/printers/mine/{own_sla_printer['id']}"),
+        204,
+        "delete own SLA printer",
+    )
+    own_printer_updated = check(
+        client.patch(
+            f"/api/printers/mine/{own_printer['id']}",
+            json={"nozzle_count": 2, "tool_changer": True},
+        ),
+        label="update own printer",
+    )
+    assert own_printer_updated["nozzle_count"] == 2, own_printer_updated
+    check(
+        client.delete(f"/api/printers/mine/{own_printer['id']}"),
+        204,
+        "delete own printer",
+    )
+
 print("SMOKE OK")
 shutil.rmtree("smoke_uploads", ignore_errors=True)
 for suffix in ("", "-wal", "-shm"):

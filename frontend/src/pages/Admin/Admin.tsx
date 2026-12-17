@@ -26,6 +26,7 @@ import { PageHeader } from '../../components/ui/PageHeader'
 import { EmptyState, ErrorBanner, Spinner } from '../../components/ui/Feedback'
 import { StatusBadge } from '../../components/ui/StatusBadge'
 import { useToast } from '../../components/ui/Toast'
+import { PrinterFields, printerInputFrom } from '../../components/printer/PrinterFields'
 import {
   CheckIcon,
   CoinsIcon,
@@ -625,6 +626,15 @@ export function Admin() {
                     <span>Часов в день</span>
                     <strong>{printer.hours_per_day}</strong>
                   </div>
+                  <div>
+                    <span>Час работы</span>
+                    <strong>
+                      {printer.hour_cost_rub.toLocaleString('ru-RU', {
+                        maximumFractionDigits: 2,
+                      })}{' '}
+                      ₽/ч
+                    </strong>
+                  </div>
                 </div>
                 <div className="table-tags">
                   {printer.materials.map((material) => (
@@ -998,27 +1008,8 @@ function PrinterEditor({
   onSaved: () => void
 }) {
   const { push } = useToast()
-  const [form, setForm] = useState<PrinterInput>({
-    name: printer?.name ?? '',
-    owner_id: printer?.owner_id ?? null,
-    build_x: printer?.build_x ?? 220,
-    build_y: printer?.build_y ?? 220,
-    build_z: printer?.build_z ?? 250,
-    materials: printer?.materials ?? ['PLA', 'PETG'],
-    hours_per_day: printer?.hours_per_day ?? 8,
-    is_active: printer?.is_active ?? true,
-    notes: printer?.notes ?? '',
-  })
+  const [form, setForm] = useState<PrinterInput>(() => printerInputFrom(printer))
   const [busy, setBusy] = useState(false)
-
-  const toggleMaterial = (code: string) => {
-    setForm((current) => ({
-      ...current,
-      materials: current.materials.includes(code)
-        ? current.materials.filter((item) => item !== code)
-        : [...current.materials, code],
-    }))
-  }
 
   const save = async () => {
     if (form.name.trim().length < 2) {
@@ -1051,16 +1042,7 @@ function PrinterEditor({
         </div>
       </div>
       <div className="printer-form">
-        <label className="field">
-          <span>Название</span>
-          <input
-            className="input"
-            value={form.name}
-            onChange={(event) => setForm({ ...form, name: event.target.value })}
-            placeholder="Например: Prusa MK4, Ваня"
-          />
-        </label>
-        <label className="field">
+        <label className="field field-wide">
           <span>Владелец</span>
           <select
             className="select"
@@ -1080,75 +1062,7 @@ function PrinterEditor({
             ))}
           </select>
         </label>
-        <label className="field">
-          <span>Стол X, мм</span>
-          <input
-            className="input"
-            type="number"
-            value={form.build_x}
-            onChange={(event) => setForm({ ...form, build_x: Number(event.target.value) })}
-          />
-        </label>
-        <label className="field">
-          <span>Стол Y, мм</span>
-          <input
-            className="input"
-            type="number"
-            value={form.build_y}
-            onChange={(event) => setForm({ ...form, build_y: Number(event.target.value) })}
-          />
-        </label>
-        <label className="field">
-          <span>Стол Z, мм</span>
-          <input
-            className="input"
-            type="number"
-            value={form.build_z}
-            onChange={(event) => setForm({ ...form, build_z: Number(event.target.value) })}
-          />
-        </label>
-        <label className="field">
-          <span>Часов в день</span>
-          <input
-            className="input"
-            type="number"
-            min={0}
-            max={24}
-            value={form.hours_per_day}
-            onChange={(event) => setForm({ ...form, hours_per_day: Number(event.target.value) })}
-          />
-        </label>
-        <label className="field field-wide">
-          <span>Комментарий</span>
-          <input
-            className="input"
-            value={form.notes}
-            onChange={(event) => setForm({ ...form, notes: event.target.value })}
-          />
-        </label>
-        <div className="field field-wide">
-          <span>Материалы</span>
-          <div className="chip-row">
-            {FALLBACK_CATALOG.materials.map((material) => (
-              <button
-                key={material.code}
-                type="button"
-                className={`chip${form.materials.includes(material.code) ? ' is-selected' : ''}`}
-                onClick={() => toggleMaterial(material.code)}
-              >
-                {material.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <label className="check-inline field-wide">
-          <input
-            type="checkbox"
-            checked={form.is_active}
-            onChange={(event) => setForm({ ...form, is_active: event.target.checked })}
-          />
-          <span>Принтер активен и доступен для заявок</span>
-        </label>
+        <PrinterFields form={form} onChange={setForm} />
       </div>
       <div className="printer-form-actions">
         <button type="button" className="btn btn-ghost" onClick={onCancel}>

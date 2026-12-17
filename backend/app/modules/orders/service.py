@@ -205,6 +205,40 @@ async def _ensure_colors_available(
             )
 
 
+def _resolve_file_settings(files: list[StoredFile], payload: OrderDraftIn) -> dict[int, dict]:
+    if payload.quality not in pricing.QUALITIES:
+        raise OrderError("Неизвестное качество печати", 422)
+    defaults = {
+        "quality": payload.quality,
+        "infill_pct": max(5, min(100, int(payload.infill_pct))),
+        "postprocessing": [
+            code for code in payload.postprocessing if code in pricing.POSTPROCESSING
+        ],
+    }
+    by_id = {file.id: file for file in files}
+    result: dict[int, dict] = {}
+    for entry in payload.file_settings:
+        file = by_id.get(entry.file_id)
+        if file is None:
+            raise OrderError("Настройки относятся к файлу, которого нет в заявке", 422)
+        if entry.quality not in pricing.QUALITIES:
+            raise OrderError("Неизвестное качество печати", 422)
+        result[file.id] = {
+            "quality": entry.quality,
+            "infill_pct": max(5, min(100, int(entry.infill_pct))),
+            "postprocessing": [
+                code for code in entry.postprocessing if code in pricing.POSTPROCESSING
+            ],
+        }
+    for file in files:
+        if file.id not in result:
+            result[file.id] = {
+                **defaults,
+                "postprocessing": list(defaults["postprocessing"]),
+            }
+    return result
+
+
 def _order_materials(files: list[StoredFile], assignments: dict[int, dict[str, str]]) -> set[str]:
     return {assignments[file.id]["material"] for file in files}
 
@@ -417,6 +451,7 @@ async def build_quote(
     part_map = await _resolve_file_parts(
         db, files, payload, assignments, own_material=own_material
     )
+    file_settings = _resolve_file_settings(files, payload)
 
     part_file_ids = {file.id for file in files if _file_parts(file)}
     materials = {part["material"] for part in part_map}
@@ -437,6 +472,7 @@ async def build_quote(
         file = files_by_id.get(part["file_id"])
         if file is None:
             continue
+        settings = file_settings[file.id]
         units.append(
             {
                 "file_id": file.id,
@@ -444,6 +480,9 @@ async def build_quote(
                 "volume_mm3": _part_volume(file, part["part_id"]),
                 "material": part["material"],
                 "quantity": part["quantity"],
+                "quality": settings["quality"],
+                "infill_pct": settings["infill_pct"],
+                "postprocessing": settings["postprocessing"],
             }
         )
     for file in files:
@@ -451,6 +490,7 @@ async def build_quote(
             continue
         quantity = quantities_by_id.get(file.id, payload.quantity)
         assignment = assignments[file.id]
+        settings = file_settings[file.id]
         units.append(
             {
                 "file_id": file.id,
@@ -458,6 +498,9 @@ async def build_quote(
                 "volume_mm3": file.volume_mm3,
                 "material": assignment["material"],
                 "quantity": max(1, min(50, int(quantity))),
+                "quality": settings["quality"],
+                "infill_pct": settings["infill_pct"],
+                "postprocessing": settings["postprocessing"],
             }
         )
 
@@ -466,6 +509,18 @@ async def build_quote(
     ]
 
     prices = await materials_service.price_map(db)
+    printers = await _active_printers(db)
+    hourly_rates = [printer.hour_cost_rub for printer in printers if printer.hour_cost_rub > 0]
+    machine_hour_rub: float | None = None
+    selected_printer = (
+        next((printer for printer in printers if printer.id == payload.printer_id), None)
+        if payload.printer_id is not None
+        else None
+    )
+    if selected_printer is not None and selected_printer.hour_cost_rub > 0:
+        machine_hour_rub = selected_printer.hour_cost_rub
+    elif hourly_rates:
+        machine_hour_rub = sum(hourly_rates) / len(hourly_rates)
     try:
         base = pricing.compute_quote(
             units,
@@ -474,6 +529,7 @@ async def build_quote(
             payload.postprocessing,
             own_material=own_material,
             price_per_kg=prices,
+            machine_hour_rub=machine_hour_rub,
         )
     except ValueError as error:
         raise OrderError(str(error), 422) from error
@@ -492,12 +548,16 @@ async def build_quote(
                 weight += float(item["weight_g"])
             price += int(item["price_rub"])
         assignment = assignments[file.id]
+        settings = file_settings[file.id]
         file_costs.append(
             {
                 "file_id": file.id,
                 "name": file.orig_filename,
                 "material": assignment["material"],
                 "color": assignment["color"],
+                "quality": settings["quality"],
+                "infill_pct": settings["infill_pct"],
+                "postprocessing": settings["postprocessing"],
                 "quantity": max(
                     1, min(50, int(quantities_by_id.get(file.id, payload.quantity)))
                 ),
@@ -506,7 +566,6 @@ async def build_quote(
             }
         )
 
-    printers = await _active_printers(db)
     fits = printer_fits(printers, files, materials)
 
     warnings = list(base["warnings"])
@@ -580,6 +639,9 @@ async def build_quote(
         "multicolor": len(color_map) > 1,
         "part_map": part_map,
         "file_costs": file_costs,
+        "file_settings": [
+            {"file_id": file.id, **file_settings[file.id]} for file in files
+        ],
         "file_quantities": file_quantities,
     }
 
@@ -637,6 +699,17 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
 
     per_file_quantities = quote.get("file_quantities") or [quote["quantity"]] * len(files)
     order_quantity = max(1, sum(max(1, int(value)) for value in per_file_quantities))
+    settings_by_id = {
+        int(entry["file_id"]): entry for entry in quote.get("file_settings", [])
+    }
+    first_settings = settings_by_id.get(
+        files[0].id,
+        {
+            "quality": payload.quality,
+            "infill_pct": quote["infill_pct"],
+            "postprocessing": quote["postprocessing"],
+        },
+    )
     order = Order(
         user_id=user.id,
         printer_id=payload.printer_id,
@@ -646,10 +719,10 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
         color=summary_color,
         color_map=quote["color_map"],
         part_map=part_map,
-        quality=payload.quality,
-        infill_pct=quote["infill_pct"],
+        quality=first_settings["quality"],
+        infill_pct=first_settings["infill_pct"],
         quantity=order_quantity,
-        postprocessing=quote["postprocessing"],
+        postprocessing=list(first_settings["postprocessing"]),
         status=Order.STATUS_NEW,
         billing=quote["billing"],
         weight_g=quote["weight_g"],
@@ -663,9 +736,13 @@ async def create_order(db: AsyncSession, user: User, payload: OrderCreateIn) -> 
 
     for file, file_quantity in zip(files, per_file_quantities):
         assignment = assignments[file.id]
+        settings = settings_by_id.get(file.id, first_settings)
         selected_parts = [part for part in part_map if part["file_id"] == file.id]
         file.order_id = order.id
         file.quantity = max(1, int(file_quantity))
+        file.quality = settings["quality"]
+        file.infill_pct = settings["infill_pct"]
+        file.postprocessing = list(settings["postprocessing"])
         if selected_parts:
             file.material = selected_parts[0]["material"]
             mapped_color = next(

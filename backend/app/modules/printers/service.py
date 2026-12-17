@@ -16,11 +16,14 @@ class PrinterError(Exception):
         self.status_code = status_code
 
 
-def _validate_materials(materials: list[str]) -> list[str]:
-    unknown = [code for code in materials if code not in pricing.MATERIALS]
-    if unknown:
-        raise PrinterError(f"Неизвестные материалы: {', '.join(unknown)}")
-    return list(dict.fromkeys(materials))
+def _sync_materials(printer: Printer) -> None:
+    """Материалы принтера определяются его технологией и параметрами печати."""
+    printer.materials = pricing.derive_printer_materials(
+        printer.technology,
+        printer.max_nozzle_temp_c,
+        enclosed=bool(printer.enclosed),
+        chamber_heater=bool(printer.chamber_heater),
+    )
 
 
 async def list_printers(db: AsyncSession, include_inactive: bool = False) -> list[Printer]:
@@ -51,16 +54,16 @@ async def _resolve_owner(db: AsyncSession, owner_id: int) -> User:
 
 
 async def create_printer(db: AsyncSession, payload: PrinterCreateIn) -> Printer:
-    materials = _validate_materials(payload.materials)
     printer = Printer(
         **payload.model_dump(exclude={"materials", "owner_id"}),
-        materials=materials,
+        materials=[],
         owner_id=None,
     )
     if payload.owner_id is not None:
         owner = await _resolve_owner(db, payload.owner_id)
         printer.owner_id = owner.id
         printer.owner_name = owner.display_name
+    _sync_materials(printer)
     db.add(printer)
     await db.commit()
     await db.refresh(printer)
@@ -69,8 +72,7 @@ async def create_printer(db: AsyncSession, payload: PrinterCreateIn) -> Printer:
 
 async def update_printer(db: AsyncSession, printer: Printer, payload: PrinterUpdateIn) -> Printer:
     values = payload.model_dump(exclude_unset=True)
-    if "materials" in values and values["materials"] is not None:
-        values["materials"] = _validate_materials(values["materials"])
+    values.pop("materials", None)
     if "owner_id" in values:
         owner_id = values.pop("owner_id")
         if owner_id is None:
@@ -84,6 +86,7 @@ async def update_printer(db: AsyncSession, printer: Printer, payload: PrinterUpd
     for field, value in values.items():
         if value is not None:
             setattr(printer, field, value)
+    _sync_materials(printer)
     await db.commit()
     await db.refresh(printer)
     return printer

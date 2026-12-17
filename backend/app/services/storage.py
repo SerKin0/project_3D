@@ -7,6 +7,7 @@
 
 import hashlib
 import re
+import shutil
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -124,6 +125,23 @@ class LocalStorage:
             tmp_path.unlink(missing_ok=True)
             raise
         return key
+
+    def copy_file(self, key: str) -> str:
+        """Скопировать существующий файл под новым ключом."""
+        source = self.path(key)
+        if not source.exists():
+            raise StorageError("Файл потерян в хранилище")
+        new_key = self._new_key(source.suffix.lower())
+        target = self.path(new_key)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = target.with_name(target.name + ".part")
+        try:
+            shutil.copyfile(source, tmp_path)
+            tmp_path.replace(target)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+        return new_key
 
     def delete(self, key: str) -> None:
         try:

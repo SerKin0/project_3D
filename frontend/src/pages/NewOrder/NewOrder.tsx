@@ -18,6 +18,7 @@ import type {
   ColorOption,
   FileMaterialInput,
   FilePartInput,
+  FileSettingsInput,
   MaterialsCatalog,
   ModelFile,
   Printer,
@@ -69,11 +70,23 @@ interface FormState {
   spool_id: number | null
 }
 
+interface FileSettings {
+  quality: string
+  infill_pct: number
+  postprocessing: string[]
+}
+
 interface UploadTask {
   id: string
   name: string
   progress: number
   error?: string
+}
+
+const DEFAULT_FILE_SETTINGS: FileSettings = {
+  quality: 'standard',
+  infill_pct: 10,
+  postprocessing: [],
 }
 
 const DEFAULT_FORM: FormState = {
@@ -138,7 +151,7 @@ type Step = 1 | 2 | 3
 
 const STEP_LABELS: { code: Step; label: string; hint?: string }[] = [
   { code: 1, label: 'Модели' },
-  { code: 2, label: 'Настройки', hint: 'необязательно' },
+  { code: 2, label: 'Параметры', hint: 'необязательно' },
   { code: 3, label: 'Подтверждение' },
 ]
 
@@ -177,8 +190,10 @@ export function NewOrder() {
   const [fileMaterials, setFileMaterials] = useState<
     Record<number, { material: string; color: string }>
   >({})
+  const [fileSettings, setFileSettings] = useState<Record<number, FileSettings>>({})
   const [excludedParts, setExcludedParts] = useState<Record<number, Record<string, boolean>>>({})
   const [pickerFileId, setPickerFileId] = useState<number | null>(null)
+  const [duplicatingId, setDuplicatingId] = useState<number | null>(null)
   const [quote, setQuote] = useState<Quote | null>(null)
   const [quoteLoading, setQuoteLoading] = useState(false)
   const [quoteError, setQuoteError] = useState('')
@@ -306,10 +321,6 @@ export function NewOrder() {
     [paletteFor],
   )
 
-  const selectedQuality = useMemo(
-    () => cat.qualities.find((quality) => quality.code === form.quality),
-    [cat, form.quality],
-  )
   const selectedPrinter = useMemo(
     () => printers.find((printer) => printer.id === form.printer_id) ?? null,
     [printers, form.printer_id],
@@ -335,6 +346,50 @@ export function NewOrder() {
       return changed ? next : current
     })
   }, [files, defaultAssignment])
+
+  useEffect(() => {
+    setFileSettings((current) => {
+      let changed = false
+      const next = { ...current }
+      for (const file of files) {
+        if (!next[file.id]) {
+          next[file.id] = { ...DEFAULT_FILE_SETTINGS, postprocessing: [] }
+          changed = true
+        }
+      }
+      for (const key of Object.keys(next)) {
+        if (!files.some((file) => file.id === Number(key))) {
+          delete next[Number(key)]
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
+  }, [files])
+
+  const settingsFor = useCallback(
+    (fileId: number): FileSettings => fileSettings[fileId] ?? DEFAULT_FILE_SETTINGS,
+    [fileSettings],
+  )
+
+  const updateFileSettings = (fileId: number, patch: Partial<FileSettings>) => {
+    setFileSettings((current) => ({
+      ...current,
+      [fileId]: {
+        ...(current[fileId] ?? DEFAULT_FILE_SETTINGS),
+        ...patch,
+      },
+    }))
+  }
+
+  const toggleFilePostprocessing = (fileId: number, code: string) => {
+    const current = settingsFor(fileId).postprocessing
+    updateFileSettings(fileId, {
+      postprocessing: current.includes(code)
+        ? current.filter((item) => item !== code)
+        : [...current, code],
+    })
+  }
 
   const availableSpools = useMemo(
     () => spools.filter((spool) => spool.mode === 'print' && spool.status === 'accepted' && spool.remaining_g > 0),
@@ -379,6 +434,15 @@ export function NewOrder() {
         ...assignmentFor(file),
       })),
     [files, assignmentFor],
+  )
+
+  const fileSettingsPayload = useMemo<FileSettingsInput[]>(
+    () =>
+      files.map((file) => ({
+        file_id: file.id,
+        ...(fileSettings[file.id] ?? DEFAULT_FILE_SETTINGS),
+      })),
+    [files, fileSettings],
   )
 
   const filePartsPayload = useMemo<FilePartInput[]>(() => {
@@ -429,6 +493,7 @@ export function NewOrder() {
           printer_id: form.printer_id,
           spool_id: form.spool_id,
           file_materials: fileMaterialsPayload,
+          file_settings: fileSettingsPayload,
           file_parts: filePartsPayload,
         })
         .then((data) => {
@@ -456,6 +521,7 @@ export function NewOrder() {
     form.printer_id,
     form.spool_id,
     fileMaterialsPayload,
+    fileSettingsPayload,
     filePartsPayload,
   ])
 
@@ -596,6 +662,36 @@ export function NewOrder() {
     push('Файл удалён', 'info')
   }
 
+  const duplicateFile = async (file: ModelFile) => {
+    setDuplicatingId(file.id)
+    try {
+      const copy = await filesApi.duplicate(file.id)
+      const assignment = assignmentFor(file)
+      const settings = settingsFor(file.id)
+      setFiles((current) => [...current, copy])
+      setQuantities((current) => ({ ...current, [copy.id]: current[file.id] ?? 1 }))
+      setFileMaterials((current) => ({ ...current, [copy.id]: { ...assignment } }))
+      setFileSettings((current) => ({
+        ...current,
+        [copy.id]: { ...settings, postprocessing: [...settings.postprocessing] },
+      }))
+      setExcludedParts((current) =>
+        current[file.id]
+          ? { ...current, [copy.id]: { ...current[file.id] } }
+          : current,
+      )
+      setShowFileColors((current) =>
+        current[file.id] ? { ...current, [copy.id]: current[file.id] } : current,
+      )
+      setActiveId(copy.id)
+      push(`Файл «${copy.orig_filename}» продублирован`, 'success')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setDuplicatingId(null)
+    }
+  }
+
   const submit = async () => {
     setError('')
     if (!files.length) {
@@ -624,6 +720,7 @@ export function NewOrder() {
         printer_id: form.printer_id,
         spool_id: form.spool_id,
         file_materials: fileMaterialsPayload,
+        file_settings: fileSettingsPayload,
         file_parts: filePartsPayload,
       })
       push(`Заявка ${order.number} создана`, 'success')
@@ -921,6 +1018,24 @@ export function NewOrder() {
                             </button>
                           </div>
                         </div>
+                        <div className="file-row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-xs"
+                            disabled={duplicatingId === file.id}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              void duplicateFile(file)
+                            }}
+                          >
+                            {duplicatingId === file.id ? (
+                              <span className="spinner spinner-sm" />
+                            ) : (
+                              <FileIcon size={14} />
+                            )}
+                            Дублировать
+                          </button>
+                        </div>
                         {file.ext === '.3mf' && file.colors.length > 1 ? (
                           <>
                             <label className="file-show-colors">
@@ -998,13 +1113,16 @@ export function NewOrder() {
           <section className="card files-settings-card">
             <div className="section-head">
               <div>
-                <h2>2. Материалы и цвета</h2>
-                <p>Продолжение первого шага: у каждой модели можно сменить материал и цвет.</p>
+                <h2>2. Параметры моделей</h2>
+                <p>
+                  Материал, цвет и точные настройки печати задаются отдельно для каждой модели.
+                </p>
               </div>
             </div>
             <div className="order-files-grid">
               {files.map((file) => {
                 const assignment = assignmentFor(file)
+                const settings = settingsFor(file.id)
                 const type = MODEL_TYPES.find(
                   (item) => item.code === typeForMaterial(assignment.material),
                 )
@@ -1012,7 +1130,17 @@ export function NewOrder() {
                   <article className="order-file-card" key={file.id}>
                     <div className="order-file-head">
                       <strong>{file.orig_filename}</strong>
-                      <small>{fileQuantity(file.id)} шт.</small>
+                      <div className="order-file-head-actions">
+                        <small>{fileQuantity(file.id)} шт.</small>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          disabled={duplicatingId === file.id}
+                          onClick={() => void duplicateFile(file)}
+                        >
+                          Дублировать
+                        </button>
+                      </div>
                     </div>
                     <span className="order-file-type">{type?.label ?? 'Декоративный'}</span>
                     <button
@@ -1044,6 +1172,73 @@ export function NewOrder() {
                         </button>
                       ))}
                     </div>
+                    <div className="file-settings">
+                      <strong className="file-settings-title">Точные настройки</strong>
+                      <div className="field">
+                        <span>Качество</span>
+                        <div className="segmented segmented-sm">
+                          {(cat.qualities ?? []).map((quality) => (
+                            <button
+                              key={quality.code}
+                              type="button"
+                              className={`segment${
+                                settings.quality === quality.code ? ' is-selected' : ''
+                              }`}
+                              onClick={() =>
+                                updateFileSettings(file.id, { quality: quality.code })
+                              }
+                            >
+                              <strong>{quality.label}</strong>
+                              <small>{quality.layer_mm} мм</small>
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="field">
+                        <div className="field-label-row">
+                          <label htmlFor={`infill-${file.id}`}>Заполнение</label>
+                          <span className="field-value">{settings.infill_pct}%</span>
+                        </div>
+                        <input
+                          id={`infill-${file.id}`}
+                          className="range"
+                          type="range"
+                          min={5}
+                          max={100}
+                          step={5}
+                          value={settings.infill_pct}
+                          onChange={(event) =>
+                            updateFileSettings(file.id, {
+                              infill_pct: Number(event.target.value),
+                            })
+                          }
+                        />
+                      </div>
+                      <div className="field">
+                        <span>Постобработка</span>
+                        <div className="file-post-list">
+                          {(cat.postprocessing ?? []).map((item) => {
+                            const checked = settings.postprocessing.includes(item.code)
+                            return (
+                              <label
+                                key={item.code}
+                                className={`file-post-option${checked ? ' is-selected' : ''}`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleFilePostprocessing(file.id, item.code)}
+                                />
+                                <span>{item.label}</span>
+                                <small>
+                                  {item.price_rub ? `+${formatRub(item.price_rub)}` : '0 ₽'}
+                                </small>
+                              </label>
+                            )
+                          })}
+                        </div>
+                      </div>
+                    </div>
                   </article>
                 )
               })}
@@ -1053,61 +1248,10 @@ export function NewOrder() {
           <section className="card details-card">
             <div className="section-head">
               <div>
-                <h2>3. Точные настройки</h2>
-                <p>Можно оставить как есть: значения уже подобраны по назначению.</p>
+                <h2>3. Срок и комментарий</h2>
+                <p>Качество, заполнение и постобработка задаются выше, у каждой модели.</p>
               </div>
               <span className="step-chip">необязательно</span>
-            </div>
-
-            <p className="hint">
-              Материал и цвет можно поменять выше, в карточках моделей.
-            </p>
-
-            <div className="field">
-              <label>Качество</label>
-              <div className="segmented">
-                {(cat.qualities ?? []).map((quality) => (
-                  <button
-                    key={quality.code}
-                    type="button"
-                    className={`segment${form.quality === quality.code ? ' is-selected' : ''}`}
-                    onClick={() => update('quality', quality.code)}
-                  >
-                    <strong>{quality.label}</strong>
-                    <small>{quality.layer_mm} мм</small>
-                  </button>
-                ))}
-              </div>
-              {selectedQuality ? <p className="hint">{selectedQuality.description}</p> : null}
-            </div>
-
-            <div className="field">
-              <div className="field-label-row">
-                <label htmlFor="infill">Заполнение</label>
-                <span className="field-value">{form.infill_pct}%</span>
-              </div>
-              <input
-                id="infill"
-                className="range"
-                type="range"
-                min={5}
-                max={100}
-                step={5}
-                value={form.infill_pct}
-                onChange={(event) => update('infill_pct', Number(event.target.value))}
-              />
-              <div className="preset-row">
-                {[10, 15, 25, 40].map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={`preset${form.infill_pct === value ? ' is-active' : ''}`}
-                    onClick={() => update('infill_pct', value)}
-                  >
-                    {value === 10 ? 'Декор' : value === 15 ? 'Обычно' : value === 25 ? 'Прочно' : 'Максимум'} · {value}%
-                  </button>
-                ))}
-              </div>
             </div>
 
             <div className="field">
@@ -1117,38 +1261,6 @@ export function NewOrder() {
                 onChange={(value) => update('deadline', value)}
                 min={new Date()}
               />
-            </div>
-
-            <div className="field">
-              <label>Постобработка</label>
-              <div className="check-grid">
-                {(cat.postprocessing ?? []).map((item) => {
-                  const checked = form.postprocessing.includes(item.code)
-                  return (
-                    <label key={item.code} className={`check-card${checked ? ' is-selected' : ''}`}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          update(
-                            'postprocessing',
-                            checked
-                              ? form.postprocessing.filter((code) => code !== item.code)
-                              : [...form.postprocessing, item.code],
-                          )
-                        }
-                      />
-                      <span className="check-copy">
-                        <strong>{item.label}</strong>
-                        <small>{item.description}</small>
-                      </span>
-                      <span className="check-price">
-                        {item.price_rub ? `+${formatRub(item.price_rub)}` : 'бесплатно'}
-                      </span>
-                    </label>
-                  )
-                })}
-              </div>
             </div>
 
             <div className="field">
@@ -1358,21 +1470,7 @@ export function NewOrder() {
                 </div>
               ) : null}
             </section>
-          ) : (
-            <section className="card spool-card spool-promo">
-              <WeightIcon size={24} />
-              <div>
-                <h2>Есть своя катушка?</h2>
-                <p>
-                  Передайте её мастерской: пластик не будет входить в стоимость печати, а при сдаче
-                  зачислим его стоимость по цене за килограмм.
-                </p>
-              </div>
-              <Link to="/profile" className="btn btn-soft btn-sm">
-                Добавить катушку
-              </Link>
-            </section>
-          )}
+          ) : null}
         </div>
       ) : null}
 
@@ -1414,7 +1512,14 @@ export function NewOrder() {
                   <tbody>
                     {files.map((file, index) => {
                       const assignment = assignmentFor(file)
+                      const settings = settingsFor(file.id)
                       const cost = quote?.file_costs.find((item) => item.file_id === file.id)
+                      const qualityName =
+                        cat.qualities.find((quality) => quality.code === settings.quality)?.label ??
+                        settings.quality
+                      const postText = settings.postprocessing.length
+                        ? ` · ${settings.postprocessing.map(postLabel).join(', ')}`
+                        : ''
                       return (
                         <tr key={file.id}>
                           <td>{index + 1}</td>
@@ -1425,6 +1530,9 @@ export function NewOrder() {
                               {file.parts.length
                                 ? ` · ${file.parts.length} ${plural(file.parts.length, 'деталь', 'детали', 'деталей')}`
                                 : ''}
+                            </small>
+                            <small>
+                              {qualityName} · {settings.infill_pct}%{postText}
                             </small>
                           </td>
                           <td>{fileQuantity(file.id)}</td>
@@ -1452,23 +1560,9 @@ export function NewOrder() {
                     <b>{selectedPrinter?.name ?? 'подберёт мастерская'}</b>
                   </div>
                   <div>
-                    <span>Качество</span>
-                    <b>{selectedQuality?.label ?? form.quality}</b>
-                  </div>
-                  <div>
-                    <span>Заполнение</span>
-                    <b>{form.infill_pct}%</b>
-                  </div>
-                  <div>
                     <span>Всего копий</span>
                     <b>{totalQuantity} шт.</b>
                   </div>
-                  {form.postprocessing.length ? (
-                    <div>
-                      <span>Постобработка</span>
-                      <b>{form.postprocessing.map(postLabel).join(', ')}</b>
-                    </div>
-                  ) : null}
                   <div>
                     <span>Срок</span>
                     <b>
@@ -1662,7 +1756,7 @@ export function NewOrder() {
                 onClick={() => goToStep(2)}
                 disabled={!files.length}
               >
-                Настройки
+                Параметры
               </button>
               <button
                 type="button"

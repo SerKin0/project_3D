@@ -27,6 +27,10 @@ class StoredFile(Base):
     # Материал и цвет модели (назначаются при оформлении заказа).
     material: Mapped[str | None] = mapped_column(String(20), default="PLA", nullable=True)
     color: Mapped[str | None] = mapped_column(String(20), default="black", nullable=True)
+    # Точные настройки печати конкретной модели.
+    quality: Mapped[str | None] = mapped_column(String(20), default="standard", nullable=True)
+    infill_pct: Mapped[int | None] = mapped_column(Integer, default=15, nullable=True)
+    postprocessing: Mapped[list | None] = mapped_column(JSON, default=list, nullable=True)
     # Число печатных плит (столов) в 3MF; у STL/OBJ всегда 1.
     plates: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
 

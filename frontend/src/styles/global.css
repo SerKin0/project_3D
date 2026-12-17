@@ -5159,6 +5159,22 @@ code {
   gap: 12px;
 }
 
+.printer-check {
+  align-self: end;
+  min-height: 42px;
+  padding-bottom: 2px;
+}
+
+.printer-hour-cost strong {
+  font-size: 18px;
+  font-weight: 800;
+  color: var(--brand-ink);
+}
+
+.printer-hour-cost .hint {
+  font-size: 10px;
+}
+
 .printer-form-actions {
   display: flex;
   justify-content: flex-end;
@@ -10112,4 +10128,116 @@ button.software-selected-chip:hover {
   .software-option {
     min-height: 56px;
   }
+}
+
+/* ---------- параметры модели и дублирование файлов ---------- */
+
+.file-row-actions {
+  display: flex;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+.order-file-head-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.file-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.file-settings-title {
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.file-settings .field {
+  gap: 5px;
+}
+
+.file-settings .field > span,
+.file-settings .field-label-row label {
+  font-size: 11.5px;
+}
+
+.segmented-sm {
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+}
+
+.segmented-sm .segment {
+  padding: 5px 4px;
+  border-radius: 8px;
+}
+
+.segmented-sm .segment strong {
+  font-size: 10.5px;
+}
+
+.segmented-sm .segment small {
+  font-size: 9px;
+}
+
+.file-post-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.file-post-option {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 11px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.file-post-option:hover {
+  border-color: var(--line-strong);
+}
+
+.file-post-option.is-selected {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.file-post-option input {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  accent-color: var(--brand);
+}
+
+.file-post-option span {
+  flex: 1;
+  min-width: 0;
+}
+
+.file-post-option small {
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.printer-specs {
+  flex-wrap: wrap;
 }

@@ -90,6 +90,20 @@ async def get_preview(
     )
 
 
+@router.post("/{file_id}/duplicate", response_model=FileOut, status_code=201)
+async def duplicate_file(
+    file_id: int, user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)
+) -> FileOut:
+    record = await service.get_file(db, file_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    try:
+        duplicate = await service.duplicate_file(db, user, record)
+    except service.FileError as error:
+        raise HTTPException(status_code=error.status_code, detail=error.message) from error
+    return FileOut.model_validate(duplicate)
+
+
 @router.post("/{file_id}/preview", response_model=FileOut)
 async def upload_preview(
     file_id: int,

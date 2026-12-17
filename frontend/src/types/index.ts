@@ -69,6 +69,9 @@ export interface ModelFile {
   quantity: number
   material: string | null
   color: string | null
+  quality: string
+  infill_pct: number
+  postprocessing: string[]
   plates: number
   volume_mm3: number | null
   surface_mm2: number | null
@@ -96,6 +99,13 @@ export interface FilePartInput {
   color: string
   quantity: number
   enabled?: boolean
+}
+
+export interface FileSettingsInput {
+  file_id: number
+  quality: string
+  infill_pct: number
+  postprocessing: string[]
 }
 
 export interface ColorMapping {
@@ -196,6 +206,9 @@ export interface FileQuote {
   name: string
   material: string
   color: string
+  quality: string
+  infill_pct: number
+  postprocessing: string[]
   quantity: number
   weight_g: number | null
   price_rub: number
@@ -220,6 +233,7 @@ export interface Quote {
   multicolor: boolean
   part_map: FilePartInput[]
   file_costs: FileQuote[]
+  file_settings: FileSettingsInput[]
 }
 
 export interface OrderDraft {
@@ -235,6 +249,7 @@ export interface OrderDraft {
   spool_id: number | null
   color_map?: ColorMapping[]
   file_materials?: FileMaterialInput[]
+  file_settings?: FileSettingsInput[]
   file_parts?: FilePartInput[]
 }
 
@@ -285,10 +300,26 @@ export interface Printer {
   name: string
   owner_id: number | null
   owner_name: string
+  manufacturer: string
+  technology: string
+  multicolor: boolean
+  multicolor_system: string
+  color_count: number
+  tool_changer: boolean
+  nozzle_count: number
   build_x: number
   build_y: number
   build_z: number
+  max_nozzle_temp_c: number | null
+  enclosed: boolean
+  chamber_heater: boolean
   materials: string[]
+  power_w: number
+  electricity_price_per_kwh: number
+  depreciation_per_hour: number
+  maintenance_per_hour: number
+  other_per_hour: number
+  hour_cost_rub: number
   hours_per_day: number
   is_active: boolean
   notes: string
@@ -355,11 +386,25 @@ export interface AdminUser {
 
 export interface PrinterInput {
   name: string
-  owner_id: number | null
+  owner_id?: number | null
+  manufacturer: string
+  technology: string
+  multicolor: boolean
+  multicolor_system: string
+  color_count: number
+  tool_changer: boolean
+  nozzle_count: number
   build_x: number
   build_y: number
   build_z: number
-  materials: string[]
+  max_nozzle_temp_c: number | null
+  enclosed: boolean
+  chamber_heater: boolean
+  power_w: number
+  electricity_price_per_kwh: number
+  depreciation_per_hour: number
+  maintenance_per_hour: number
+  other_per_hour: number
   hours_per_day: number
   is_active: boolean
   notes: string

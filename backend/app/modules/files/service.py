@@ -193,6 +193,58 @@ async def save_preview(db: AsyncSession, user: User, file: StoredFile, data: byt
     return file
 
 
+async def duplicate_file(db: AsyncSession, user: User, file: StoredFile) -> StoredFile:
+    """Создать копию загруженного файла с отдельным файлом в хранилище."""
+    if file.user_id != user.id:
+        raise FileError("Файл принадлежит другому пользователю", 403)
+    if file.order_id is not None:
+        raise FileError("Файл уже прикреплён к заказу", 409)
+    try:
+        stored_key = await asyncio.to_thread(storage.copy_file, file.stored_key)
+        preview_key = (
+            await asyncio.to_thread(storage.copy_file, file.preview_key)
+            if file.preview_key
+            else None
+        )
+    except StorageError as error:
+        raise FileError(str(error), 410) from error
+
+    duplicate = StoredFile(
+        user_id=user.id,
+        orig_filename=file.orig_filename,
+        stored_key=stored_key,
+        preview_key=preview_key,
+        ext=file.ext,
+        size_bytes=file.size_bytes,
+        sha256=file.sha256,
+        quantity=file.quantity,
+        material=file.material,
+        color=file.color,
+        quality=file.quality,
+        infill_pct=file.infill_pct,
+        postprocessing=list(file.postprocessing) if isinstance(file.postprocessing, list) else [],
+        plates=file.plates,
+        volume_mm3=file.volume_mm3,
+        surface_mm2=file.surface_mm2,
+        bbox=list(file.bbox) if isinstance(file.bbox, list) else None,
+        triangles=file.triangles,
+        watertight=file.watertight,
+        parse_error=file.parse_error,
+        colors=list(file.colors) if isinstance(file.colors, list) else None,
+        parts=list(file.parts) if isinstance(file.parts, list) else None,
+    )
+    db.add(duplicate)
+    try:
+        await db.commit()
+    except Exception:
+        storage.delete(stored_key)
+        if preview_key:
+            storage.delete(preview_key)
+        raise
+    await db.refresh(duplicate)
+    return duplicate
+
+
 async def delete_staged(db: AsyncSession, user: User, file: StoredFile) -> None:
     if file.user_id != user.id:
         raise FileError("Файл принадлежит другому пользователю", 403)

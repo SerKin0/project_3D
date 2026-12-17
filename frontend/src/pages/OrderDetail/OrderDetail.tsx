@@ -709,6 +709,18 @@ export function OrderDetail() {
                         ? ` · ${file.parts.length} ${plural(file.parts.length, 'деталь', 'детали', 'деталей')}`
                         : ''}
                     </span>
+                    <span>
+                      {qualityLabel(file.quality)} · {file.infill_pct}%
+                      {file.postprocessing.length
+                        ? ` · ${file.postprocessing
+                            .map(
+                              (code) =>
+                                FALLBACK_CATALOG.postprocessing.find((item) => item.code === code)
+                                  ?.label ?? code,
+                            )
+                            .join(', ')}`
+                        : ''}
+                    </span>
                   </div>
                   <a
                     className="btn btn-ghost btn-sm"

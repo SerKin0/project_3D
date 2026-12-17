@@ -584,6 +584,36 @@ def quality_label(code: str) -> str:
     return str(QUALITIES.get(code, {}).get("label", code))
 
 
+def derive_printer_materials(
+    technology: str,
+    max_nozzle_temp_c: int | None,
+    enclosed: bool = False,
+    chamber_heater: bool = False,
+) -> list[str]:
+    """Подобрать материалы для принтера по его технологии и параметрам."""
+    tech = (technology or "FDM").strip().upper()
+    if tech in {"FDM", "FFF"}:
+        result: list[str] = []
+        for code, material in MATERIALS.items():
+            if code == "RESIN" or material.get("nozzle_temp_c") is None:
+                continue
+            if material.get("chamber_required") and not (enclosed or chamber_heater):
+                continue
+            if (
+                max_nozzle_temp_c is not None
+                and float(material["nozzle_temp_c"]) > float(max_nozzle_temp_c)
+            ):
+                continue
+            result.append(code)
+        return result
+    if tech in {"SLA", "DLP", "LCD", "POLYJET"}:
+        return ["RESIN"] if "RESIN" in MATERIALS else []
+    if tech in {"SLS", "MJF"}:
+        return [code for code in ("PA", "TPU", "PC") if code in MATERIALS]
+    # SLM (металл) и LOM (листовые материалы) в текущем каталоге не представлены.
+    return []
+
+
 def catalog(materials: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Справочник для формы заказа. ``materials``: уже обогащённый складом список."""
     return {
@@ -604,39 +634,59 @@ def compute_quote(
     *,
     own_material: bool = False,
     price_per_kg: dict[str, float] | None = None,
+    machine_hour_rub: float | None = None,
 ) -> dict[str, Any]:
     """Расчёт по каждой модели отдельно.
 
-    ``items``: ``{"volume_mm3", "material", "quantity"}``; материал и объём
-    у каждой модели свои, поэтому вес и цена считаются по её пластику.
+    ``items``: ``{"volume_mm3", "material", "quantity"}``; материал, объём,
+    а также качество, заполнение и постобработка могут быть своими у каждой
+    модели (поля ``quality``, ``infill_pct``, ``postprocessing``).
     """
     if quality_code not in QUALITIES:
         raise ValueError("Неизвестное качество печати")
-    for item in items:
-        if item["material"] not in MATERIALS:
-            raise ValueError("Неизвестный материал")
-
-    quality = QUALITIES[quality_code]
-    infill = max(5, min(100, int(infill_pct)))
-    post_codes = [code for code in (postprocessing or []) if code in POSTPROCESSING]
-    post_items = [POSTPROCESSING[code] for code in post_codes]
     prices = price_per_kg or {}
+    hour_rate = (
+        float(machine_hour_rub)
+        if machine_hour_rub is not None
+        else float(settings.machine_hour_rub)
+    )
+    default_infill = max(5, min(100, int(infill_pct)))
+    default_post_codes = [code for code in (postprocessing or []) if code in POSTPROCESSING]
 
     counts = [max(1, min(50, int(item["quantity"]))) for item in items]
     total_units = sum(counts) if counts else 1
-    post_per_unit = float(sum(int(item["price_rub"]) for item in post_items))
-    post_rub = post_per_unit * total_units
+
+    configs: list[tuple[dict[str, Any], int, list[str]]] = []
+    for item in items:
+        if item["material"] not in MATERIALS:
+            raise ValueError("Неизвестный материал")
+        item_quality_code = str(item.get("quality") or quality_code)
+        if item_quality_code not in QUALITIES:
+            raise ValueError("Неизвестное качество печати")
+        raw_infill = item.get("infill_pct")
+        item_infill = (
+            max(5, min(100, int(raw_infill)))
+            if raw_infill is not None
+            else default_infill
+        )
+        if item.get("postprocessing") is None:
+            raw_post = default_post_codes
+        else:
+            raw_post = item.get("postprocessing") or []
+        item_post_codes = [code for code in raw_post if code in POSTPROCESSING]
+        configs.append((QUALITIES[item_quality_code], item_infill, item_post_codes))
 
     warnings: list[str] = []
     weights: list[float | None] = []
-    for item, quantity in zip(items, counts):
+    for item, quantity, (_, item_infill, _) in zip(items, counts, configs):
         volume = item["volume_mm3"]
         if volume is None or float(volume) <= 0:
             weights.append(None)
         else:
             material = MATERIALS[item["material"]]
             weights.append(
-                estimate_weight_g(float(volume), float(material["density"]), infill) * quantity
+                estimate_weight_g(float(volume), float(material["density"]), item_infill)
+                * quantity
             )
 
     weight: float | None = None
@@ -652,45 +702,58 @@ def compute_quote(
     material_rub = 0.0
     machine_rub = 0.0
     quality_extra_rub = 0.0
+    post_rub = 0.0
     print_minutes: int | None = None
     item_costs: list[dict[str, Any]] = []
 
     if weight:
         machine_minutes = 0.0
-        raw_costs: list[float] = []
-        for item, unit_weight, quantity in zip(items, weights, counts):
-            if unit_weight is None:
+        for item, item_weight, quantity, (quality, _, item_post_codes) in zip(
+            items, weights, counts, configs
+        ):
+            if item_weight is None:
                 item_costs.append({"weight_g": None, "price_rub": 0})
-                raw_costs.append(0.0)
                 continue
             material = MATERIALS[item["material"]]
             unit_price = float(prices.get(item["material"], material["price_per_kg_rub"]))
-            unit_material_rub = 0.0 if own_material else unit_weight * unit_price / 1000.0
-            unit_machine_minutes = unit_weight / float(material["throughput_g_h"]) * 60.0
-            unit_machine_rub = (
-                unit_machine_minutes * float(quality["time_mult"]) / 60.0
-                * float(settings.machine_hour_rub)
+            item_material_rub = 0.0 if own_material else item_weight * unit_price / 1000.0
+            item_machine_minutes = (
+                item_weight / float(material["throughput_g_h"]) * 60.0
+                * float(quality["time_mult"])
             )
-            unit_quality_rub = (unit_material_rub + unit_machine_rub) * (
+            item_machine_rub = item_machine_minutes / 60.0 * hour_rate
+            item_quality_rub = (item_material_rub + item_machine_rub) * (
                 float(quality["price_mult"]) - 1.0
             )
-            unit_post_rub = post_per_unit * quantity
-            raw = unit_material_rub + unit_machine_rub + unit_quality_rub + unit_post_rub
+            item_post_rub = (
+                float(
+                    sum(
+                        int(POSTPROCESSING[code]["price_rub"])
+                        for code in item_post_codes
+                    )
+                )
+                * quantity
+            )
+            raw = (
+                item_material_rub
+                + item_machine_rub
+                + item_quality_rub
+                + item_post_rub
+            )
 
-            material_rub += unit_material_rub
-            machine_minutes += unit_machine_minutes * float(quality["time_mult"])
-            raw_costs.append(raw)
+            material_rub += item_material_rub
+            machine_minutes += item_machine_minutes
+            quality_extra_rub += item_quality_rub
+            post_rub += item_post_rub
             item_costs.append(
                 {
-                    "weight_g": round(float(unit_weight), 1),
+                    "weight_g": round(float(item_weight), 1),
                     "price_rub": int(math.ceil(raw)) if raw > 0 else 0,
                 }
             )
         print_minutes = math.ceil(machine_minutes + 5)
-        machine_rub = print_minutes / 60.0 * float(settings.machine_hour_rub)
-        subtotal = material_rub + machine_rub
-        quality_extra_rub = subtotal * (float(quality["price_mult"]) - 1.0)
-        raw_rub = subtotal + quality_extra_rub + post_rub
+        machine_rub = print_minutes / 60.0 * hour_rate
+        raw_rub = material_rub + machine_rub + quality_extra_rub + post_rub
         price_rub = max(int(math.ceil(settings.min_price_rub)), math.ceil(raw_rub))
         # Минимальная цена заказа целиком: разницу кладём в самую дорогую модель.
         assigned = sum(item["price_rub"] for item in item_costs)
@@ -706,7 +769,7 @@ def compute_quote(
         price_rub = 0
         item_costs = [{"weight_g": None, "price_rub": 0} for _ in items]
 
-    if infill < 10:
+    if any(item_infill < 10 for _, item_infill, _ in configs):
         warnings.append("Заполнение ниже 10%: деталь может быть хрупкой.")
     if weight and weight > 1500:
         warnings.append("Крупный заказ: согласуйте очередь с печатником.")
@@ -721,7 +784,7 @@ def compute_quote(
         warnings.append(
             "Материал заказчика: стоимость пластика не начисляется, списываются работа и постобработка."
         )
-    if "painting" in post_codes:
+    if any("painting" in post_codes for _, _, post_codes in configs):
         warnings.append("Покраска добавляет 2–3 дня к сроку.")
 
     breakdown: list[dict[str, Any]] = []
@@ -735,7 +798,7 @@ def compute_quote(
             {"label": "Качество печати", "rub": round(quality_extra_rub, 1)},
         ]
         if post_rub:
-            breakdown.append({"label": "Постобработка", "rub": post_rub})
+            breakdown.append({"label": "Постобработка", "rub": round(post_rub, 1)})
         breakdown.append({"label": "Итого", "rub": price_rub})
 
     return {
@@ -747,10 +810,10 @@ def compute_quote(
         "print_minutes": print_minutes,
         "warnings": warnings,
         "breakdown": breakdown,
-        "infill_pct": infill,
+        "infill_pct": default_infill,
         "quantity": total_units,
         "quantities": counts,
-        "postprocessing": post_codes,
+        "postprocessing": default_post_codes,
         "own_material": own_material,
         "items": item_costs,
     }
@@ -766,6 +829,7 @@ __all__ = [
     "color_available",
     "color_label",
     "compute_quote",
+    "derive_printer_materials",
     "material_label",
     "quality_label",
     "spool_value",

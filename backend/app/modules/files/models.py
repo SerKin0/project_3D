@@ -35,6 +35,9 @@ class FileOut(BaseModel):
     quantity: int = 1
     material: str | None = None
     color: str | None = None
+    quality: str = "standard"
+    infill_pct: int = 15
+    postprocessing: list[str] = Field(default_factory=list)
     plates: int = 1
     volume_mm3: float | None = None
     surface_mm2: float | None = None
@@ -56,6 +59,21 @@ class FileOut(BaseModel):
     @field_validator("parts", mode="before")
     @classmethod
     def _no_parts_as_empty(cls, value):
+        return value if isinstance(value, list) else []
+
+    @field_validator("quality", mode="before")
+    @classmethod
+    def _quality_or_default(cls, value):
+        return value or "standard"
+
+    @field_validator("infill_pct", mode="before")
+    @classmethod
+    def _infill_or_default(cls, value):
+        return value if value is not None else 15
+
+    @field_validator("postprocessing", mode="before")
+    @classmethod
+    def _postprocessing_as_list(cls, value):
         return value if isinstance(value, list) else []
 
 
