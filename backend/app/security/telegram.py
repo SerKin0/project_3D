@@ -5,10 +5,10 @@ import hmac
 import time
 
 
-def verify_telegram_login(payload: dict, bot_token: str, max_age_seconds: int = 86_400) -> bool:
+def verify_telegram_login(payload: dict, bot_token: str, max_age_seconds: int = 600) -> bool:
     """payload: данные виджета вместе с hash. Проверяем подпись и свежесть auth_date."""
     received_hash = str(payload.get("hash") or "")
-    if not received_hash:
+    if len(received_hash) != 64:
         return False
 
     data = {key: value for key, value in payload.items() if key != "hash" and value is not None}
@@ -22,4 +22,5 @@ def verify_telegram_login(payload: dict, bot_token: str, max_age_seconds: int = 
         auth_date = int(payload.get("auth_date") or 0)
     except (TypeError, ValueError):
         return False
-    return auth_date > 0 and (time.time() - auth_date) <= max_age_seconds
+    now = time.time()
+    return auth_date > 0 and auth_date <= now + 300 and (now - auth_date) <= max_age_seconds

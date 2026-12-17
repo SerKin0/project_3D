@@ -18,6 +18,7 @@ export interface User {
   modeler_bio: string
   modeler_specialties: string[]
   portfolio_url: string | null
+  has_password: boolean
   is_active: boolean
   created_at: string
 }
@@ -362,7 +363,8 @@ export interface Modeler {
 
 export interface AuthConfig {
   app_name: string
-  demo_mode: boolean
+  registration_enabled: boolean
+  password_min_length: number
   google_enabled: boolean
   telegram_bot_username: string | null
   public_url: string

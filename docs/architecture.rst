@@ -53,7 +53,7 @@ Backend
    * - Модуль
      - Что делает
    * - ``auth``
-     - demo/Google/Telegram вход, ``/auth/me``, logout.
+     - пароли, регистрация, сессии, Google/Telegram, ``/auth/me``, logout.
    * - ``users``
      - профиль, роли, контакты моделиста, ``/modelers``.
    * - ``files``
@@ -83,11 +83,12 @@ Backend
 
    HTTP request
      └─ CORS middleware
-         └─ get_optional_user  (cookie → подпись → db.get(User))
-             └─ get_current_user / require_admin / require_workshop
-                 └─ endpoint(controller)
-                     └─ service(db, user, payload)
-                         └─ SQLAlchemy async session → БД
+         └─ security middleware  (CSRF-заголовок, заголовки безопасности)
+             └─ get_optional_user  (cookie → SHA-256 → auth_sessions → User)
+                 └─ get_current_user / require_admin / require_workshop
+                     └─ endpoint(controller)
+                         └─ service(db, user, payload)
+                             └─ SQLAlchemy async session → БД
 
 ``get_db`` — генератор ``AsyncSession``; FastAPI кэширует зависимость в
 пределах запроса. Сессия закрывается после ответа, незавершённая транзакция
@@ -195,19 +196,28 @@ Backend
 
    * - Способ
      - Как проверяется
-   * - demo
-     - ``DEMO_MODE``, фиксированные email персон; роли выдаются персоне.
+   * - Почта и пароль
+     - scrypt (N=2^15, r=8, p=3, случайная соль); политика пароля и
+       ограничение попыток по почте и IP.
    * - Google
-     - OAuth code → token → userinfo (``sub``, ``email_verified``).
+     - OAuth code → token → userinfo (``sub``, ``email_verified``); state
+       привязан к cookie браузера.
    * - Telegram
-     - HMAC-SHA256 по ``bot_token``, проверка ``auth_date``.
+     - HMAC-SHA256 по ``bot_token``, проверка ``auth_date`` и свежести.
 
-Cookie: ``URLSafeTimedSerializer`` с ``SECRET_KEY``, срок 30 дней,
-``httponly``, ``SameSite=Lax``, ``Secure`` при ``https://`` в ``PUBLIC_URL``.
+В cookie сессии лежит случайный токен, в таблице ``auth_sessions`` — его
+SHA-256. Срок жизни проверяется на сервере; выход, смена пароля и блокировка
+пользователя отзывают сессии. Cookie: ``httponly``, ``SameSite=Lax``,
+``Secure`` при ``https://`` в ``PUBLIC_URL``. Изменяющие запросы требуют
+CSRF-заголовок ``X-CSRF-Token``.
 
-Bootstrap первого администратора: в пустой БД первый пользователь получает
-``admin``. В демо-режиме это правило отключено, чтобы демо-студент не получал
-права администратора.
+Bootstrap администратора: первый пользователь больше не получает ``admin``
+автоматически. Администратор создаётся скриптом
+``backend/scripts/create_admin.py``; при Google-входе с подтверждённой почтой
+из ``ADMIN_EMAILS`` роль ``admin`` выдаётся автоматически. Локальная
+регистрация такой почты запрещена. Локальный аккаунт с паролем не привязывается
+к Google по одной почте — только OAuth-аккаунты и старые аккаунты без пароля
+после подтверждения почты.
 
 RPC
 ---
@@ -233,7 +243,7 @@ Frontend
 
    src/
    ├── api/client.ts          типизированные вызовы, ошибки, XHR-прогресс
-   ├── context/AuthContext    me / loading / loginDemo / logout / refresh
+   ├── context/AuthContext    me / loading / login / register / logout / refresh
    ├── components/
    │   ├── layout             Sidebar, Header, AppLayout
    │   ├── model-viewer       Three.js STL/OBJ/3MF

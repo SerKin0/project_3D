@@ -7,7 +7,18 @@ from app.db.connection import SessionLocal, engine
 from app.db.registry import *  # noqa: F401,F403  (регистрирует ORM-модели)
 from app.modules.materials import service as materials_service
 from app.modules.printers.orm import Printer
-from app.modules.users.orm import User, normalize_roles
+from app.modules.users.orm import ROLE_GUEST, User, normalize_roles
+
+# Аккаунты удалённого демо-входа. Их нужно обезвредить в существующих базах:
+# без этого старый администратор оставался бы в списке пользователей с
+# повышенными правами.
+_LEGACY_DEMO_EMAILS = {
+    "student@demo.local",
+    "staff@demo.local",
+    "modeler@demo.local",
+    "printer@demo.local",
+    "admin@demo.local",
+}
 
 DEFAULT_PRINTERS = [
     {
@@ -46,6 +57,10 @@ DEFAULT_PRINTERS = [
 # существующие таблицы, поэтому добавляем их вручную (SQLite/Postgres).
 _ADDED_COLUMNS: dict[str, dict[str, str]] = {
     "users": {
+        "password_hash": "VARCHAR(255)",
+        "email_verified": "BOOLEAN DEFAULT FALSE",
+        "password_changed_at": "TIMESTAMP",
+        "last_login_at": "TIMESTAMP",
         "roles": "JSON",
         "requested_roles": "JSON",
         "telegram_username": "VARCHAR(64)",
@@ -152,6 +167,12 @@ async def init_db() -> None:
                 changed = True
             if user.modeler_bio is None:
                 user.modeler_bio = ""
+                changed = True
+            if user.email in _LEGACY_DEMO_EMAILS and not user.password_hash:
+                user.is_active = False
+                user.roles = [ROLE_GUEST]
+                user.role = ROLE_GUEST
+                user.requested_roles = []
                 changed = True
             if changed:
                 session.add(user)

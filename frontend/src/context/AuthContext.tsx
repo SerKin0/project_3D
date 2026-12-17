@@ -8,14 +8,14 @@ import {
   type ReactNode,
 } from 'react'
 import { authApi } from '../api/client'
-import type { Me, Role } from '../types'
+import type { Me } from '../types'
 
 interface AuthContextValue {
   me: Me | null
   loading: boolean
   refresh: () => Promise<Me | null>
   login: (email: string, password: string) => Promise<Me>
-  loginDemo: (role: Role) => Promise<Me>
+  register: (email: string, password: string, fullName: string) => Promise<Me>
   logout: () => Promise<void>
 }
 
@@ -48,8 +48,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return data
   }, [])
 
-  const loginDemo = useCallback(async (role: Role) => {
-    const data = await authApi.demo(role)
+  const register = useCallback(async (email: string, password: string, fullName: string) => {
+    const data = await authApi.register(email, password, fullName)
     setMe(data)
     return data
   }, [])
@@ -63,8 +63,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo(
-    () => ({ me, loading, refresh, login, loginDemo, logout }),
-    [me, loading, refresh, login, loginDemo, logout],
+    () => ({ me, loading, refresh, login, register, logout }),
+    [me, loading, refresh, login, register, logout],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

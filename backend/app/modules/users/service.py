@@ -18,6 +18,7 @@ from app.modules.users.orm import (
     normalize_roles,
     primary_role,
 )
+from app.security.session import revoke_user_sessions
 
 
 class UserError(Exception):
@@ -27,8 +28,8 @@ class UserError(Exception):
         self.status_code = status_code
 
 
-async def _count_users(db: AsyncSession) -> int:
-    return int((await db.execute(select(func.count()).select_from(User))).scalar_one())
+def _verified_admin_email(email: str | None) -> bool:
+    return bool(email and email in settings.admin_email_list)
 
 
 async def get_or_create_user(
@@ -40,7 +41,15 @@ async def get_or_create_user(
     google_sub: str | None = None,
     telegram_id: int | None = None,
     telegram_username: str | None = None,
+    email_verified: bool = False,
 ) -> User:
+    """Найти пользователя по внешнему идентификатору или создать нового.
+
+    Почта используется только для создания аккаунта или привязки старого
+    аккаунта без пароля; локальный аккаунт с паролем по одной почте не
+    привязывается — иначе предварительная регистрация чужой почты позволяла
+    бы забрать аккаунт через OAuth.
+    """
     normalized_email = email.lower().strip() if email else None
     user: User | None = None
 
@@ -49,14 +58,23 @@ async def get_or_create_user(
     if user is None and telegram_id is not None:
         user = (await db.execute(select(User).where(User.telegram_id == telegram_id))).scalar_one_or_none()
     if user is None and normalized_email:
-        user = (await db.execute(select(User).where(User.email == normalized_email))).scalar_one_or_none()
+        existing = (
+            await db.execute(select(User).where(User.email == normalized_email))
+        ).scalar_one_or_none()
+        if existing is not None:
+            if existing.password_hash or existing.google_sub:
+                raise UserError(
+                    "Аккаунт с такой почтой уже существует. Войдите паролем или другим способом.",
+                    409,
+                )
+            # Старый аккаунт без пароля (создан по почте до включения
+            # паролей): привязываем после подтверждения почты провайдером.
+            if email_verified:
+                user = existing
 
     created = False
     if user is None:
-        is_first = await _count_users(db) == 0
-        is_admin = (is_first and not settings.demo_mode) or bool(
-            normalized_email and normalized_email in settings.admin_email_list
-        )
+        is_admin = email_verified and _verified_admin_email(normalized_email)
         roles = normalize_roles([ROLE_ADMIN]) if is_admin else normalize_roles([ROLE_GUEST])
         user = User(
             email=normalized_email,
@@ -67,6 +85,7 @@ async def get_or_create_user(
             telegram_username=telegram_username,
             role=primary_role(roles),
             roles=roles,
+            email_verified=email_verified and bool(normalized_email),
         )
         db.add(user)
         await db.flush()
@@ -80,9 +99,13 @@ async def get_or_create_user(
         user.telegram_username = telegram_username[:64]
         if not user.contact_telegram:
             user.contact_telegram = telegram_username[:64]
-    if normalized_email and not user.email:
-        user.email = normalized_email
-    if normalized_email in settings.admin_email_list and not user.is_admin:
+    if email_verified and normalized_email:
+        user.email_verified = True
+    if (
+        email_verified
+        and _verified_admin_email(normalized_email)
+        and not user.is_admin
+    ):
         roles = normalize_roles([*(user.roles or []), ROLE_ADMIN])
         user.roles = roles
         user.role = primary_role(roles)
@@ -204,6 +227,9 @@ async def set_active(db: AsyncSession, actor: User, target: User, is_active: boo
         raise UserError("Нельзя заблокировать самого себя")
     target.is_active = is_active
     await db.commit()
+    if not is_active:
+        # Блокировка должна немедленно завершать все активные сессии.
+        await revoke_user_sessions(db, target.id)
     await db.refresh(target)
     return target
 

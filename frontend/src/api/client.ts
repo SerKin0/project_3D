@@ -54,15 +54,59 @@ function extractDetail(payload: unknown): string {
   return 'Не удалось выполнить запрос'
 }
 
+const CSRF_COOKIE = 'print3d_csrf'
+const CSRF_HEADER = 'X-CSRF-Token'
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null
+  const prefix = `${name}=`
+  for (const part of document.cookie.split(';')) {
+    const trimmed = part.trim()
+    if (trimmed.startsWith(prefix)) {
+      const raw = trimmed.slice(prefix.length)
+      try {
+        return decodeURIComponent(raw)
+      } catch {
+        return raw
+      }
+    }
+  }
+  return null
+}
+
+async function ensureCsrfToken(): Promise<string | null> {
+  const existing = readCookie(CSRF_COOKIE)
+  if (existing) return existing
+  // CSRF-cookie выставляет любой GET-ответ API; просим конфиг, если его ещё нет.
+  try {
+    await fetch(`${API_BASE}/auth/config`, { credentials: 'include', cache: 'no-store' })
+  } catch {
+    // Ниже вернём null — запрос уйдёт без заголовка и сервер его отклонит.
+  }
+  return readCookie(CSRF_COOKIE)
+}
+
 export async function api<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase()
   const headers = new Headers(options.headers)
   if (options.body && !(options.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json')
   }
+  if (!SAFE_METHODS.has(method)) {
+    const token = await ensureCsrfToken()
+    if (token) headers.set(CSRF_HEADER, token)
+  }
 
   let response: Response
   try {
-    response = await fetch(`${API_BASE}${path}`, { ...options, headers, credentials: 'include' })
+    response = await fetch(`${API_BASE}${path}`, {
+      ...options,
+      method,
+      headers,
+      credentials: 'include',
+      cache: 'no-store',
+    })
   } catch {
     throw new ApiError(0, 'Сервер недоступен. Проверьте подключение.')
   }
@@ -80,7 +124,16 @@ export const authApi = {
   me: () => api<Me>('/auth/me'),
   login: (email: string, password: string) =>
     api<Me>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
-  demo: (role: Role) => api<Me>('/auth/demo', { method: 'POST', body: JSON.stringify({ role }) }),
+  register: (email: string, password: string, full_name: string) =>
+    api<Me>('/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, full_name }),
+    }),
+  changePassword: (current_password: string, new_password: string) =>
+    api<{ ok: boolean }>('/auth/password', {
+      method: 'POST',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
   logout: () => api<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   googleStartUrl: () => `${API_BASE}/auth/google/start`,
   telegram: (payload: Record<string, unknown>) =>
@@ -137,11 +190,13 @@ export const filesApi = {
       headers: { 'Content-Type': 'image/png' },
       body: png,
     }),
-  upload: (file: File, onProgress?: (percent: number) => void) =>
-    new Promise<ModelFile>((resolve, reject) => {
+  upload: async (file: File, onProgress?: (percent: number) => void) => {
+    const csrfToken = await ensureCsrfToken()
+    return new Promise<ModelFile>((resolve, reject) => {
       const xhr = new XMLHttpRequest()
       xhr.open('POST', `${API_BASE}/files`)
       xhr.withCredentials = true
+      if (csrfToken) xhr.setRequestHeader(CSRF_HEADER, csrfToken)
       xhr.upload.onprogress = (event) => {
         if (event.lengthComputable && onProgress) {
           onProgress(Math.round((event.loaded / event.total) * 100))
@@ -164,7 +219,8 @@ export const filesApi = {
       const form = new FormData()
       form.append('file', file, file.name)
       xhr.send(form)
-    }),
+    })
+  },
 }
 
 export const ordersApi = {

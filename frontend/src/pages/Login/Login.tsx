@@ -2,76 +2,57 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { authApi, formatApiError } from '../../api/client'
 import { useAuth } from '../../context/AuthContext'
-import type { AuthConfig, Role } from '../../types'
+import type { AuthConfig } from '../../types'
 import { useToast } from '../../components/ui/Toast'
-import {
-  AlertIcon,
-  CheckIcon,
-  CubeIcon,
-  ListIcon,
-  PrinterIcon,
-  ShieldIcon,
-  UserIcon,
-} from '../../components/ui/icons'
+import { AlertIcon, CheckIcon, CubeIcon } from '../../components/ui/icons'
 
 const ERROR_MESSAGES: Record<string, string> = {
-  google_not_configured: 'Вход через Google не настроен. Используйте демо-вход или Telegram.',
+  google_not_configured: 'Вход через Google не настроен.',
   oauth_state: 'Сессия входа истекла. Попробуйте ещё раз.',
-  oauth_failed: 'Google не подтвердил вход. Попробуйте ещё раз или используйте другой способ.',
+  oauth_failed: 'Google не подтвердил вход. Попробуйте ещё раз или используйте пароль.',
 }
 
 // Та же проверка, что на backend: локальная часть, домен и TLD от 2 букв.
 const EMAIL_RE =
   /^(?!\.)(?!.*\.\.)[A-Za-z0-9.!#$%&'*+\/=?^_`{|}~-]{1,64}@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*\.[A-Za-z]{2,63}$/
 
-const DEMO_ROLES: { role: Role; title: string; text: string; icon: typeof UserIcon }[] = [
-  {
-    role: 'student',
-    title: 'Студент',
-    text: 'Заказ печати: цена, своя катушка, история.',
-    icon: UserIcon,
-  },
-  {
-    role: 'staff',
-    title: 'Сотрудник',
-    text: 'Работа с заявками кафедры и связь с печатниками.',
-    icon: ShieldIcon,
-  },
-  {
-    role: 'modeler',
-    title: '3D-моделист',
-    text: 'Профиль с контактами на странице моделистов.',
-    icon: CubeIcon,
-  },
-  {
-    role: 'printer',
-    title: 'Печатник',
-    text: 'Очередь, приём, отказ с причиной, архив моделей.',
-    icon: PrinterIcon,
-  },
-  {
-    role: 'admin',
-    title: 'Администратор',
-    text: 'Роли, склад материалов, принтеры, заявки.',
-    icon: ListIcon,
-  },
-]
+type Mode = 'login' | 'register'
+
+function passwordProblem(value: string, email: string, minLength: number): string {
+  if (value.length < minLength) return `Пароль должен быть не короче ${minLength} символов`
+  if (value.length > 128) return 'Пароль слишком длинный'
+  if (!/[a-zа-яё]/.test(value)) return 'Добавьте строчную букву'
+  if (!/[A-ZА-ЯЁ]/.test(value)) return 'Добавьте заглавную букву'
+  if (!/\d/.test(value)) return 'Добавьте цифру'
+  if (!/[^A-Za-zА-Яа-яЁё0-9]/.test(value)) return 'Добавьте специальный символ'
+  const localPart = email.split('@', 1)[0].trim().toLowerCase()
+  if (localPart.length >= 4 && value.toLowerCase().includes(localPart)) {
+    return 'Пароль не должен содержать адрес почты'
+  }
+  return ''
+}
 
 export function Login() {
-  const { me, login, loginDemo, refresh } = useAuth()
+  const { me, login, register, refresh } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
   const { push } = useToast()
   const [config, setConfig] = useState<AuthConfig | null>(null)
+  const [mode, setMode] = useState<Mode>('login')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState<string | null>(null)
+  const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  const [passwordConfirm, setPasswordConfirm] = useState('')
   const [emailError, setEmailError] = useState('')
   const [passwordError, setPasswordError] = useState('')
+  const [confirmError, setConfirmError] = useState('')
   const telegramRef = useRef<HTMLDivElement>(null)
 
   const from = (location.state as { from?: string } | null)?.from ?? '/'
+  const minPasswordLength = config?.password_min_length ?? 12
+  const registrationEnabled = config?.registration_enabled !== false
 
   useEffect(() => {
     authApi
@@ -127,19 +108,40 @@ export function Login() {
     }
   }, [config?.telegram_bot_username, from, navigate, refresh])
 
-  const handleCredentials = async (event: FormEvent<HTMLFormElement>) => {
+  const switchMode = (next: Mode) => {
+    setMode(next)
+    setError('')
+    setEmailError('')
+    setPasswordError('')
+    setConfirmError('')
+    setPassword('')
+    setPasswordConfirm('')
+  }
+
+  const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const value = email.trim().toLowerCase()
     const emailMessage = EMAIL_RE.test(value) ? '' : 'Укажите почту в формате student@example.com'
-    const passwordMessage = password.trim() ? '' : 'Введите пароль'
+    let passwordMessage = ''
+    if (!password) {
+      passwordMessage = 'Введите пароль'
+    } else if (mode === 'register') {
+      passwordMessage = passwordProblem(password, value, minPasswordLength)
+    }
+    const confirmMessage =
+      mode === 'register' && passwordConfirm !== password ? 'Пароли не совпадают' : ''
     setEmailError(emailMessage)
     setPasswordError(passwordMessage)
-    if (emailMessage || passwordMessage) return
+    setConfirmError(confirmMessage)
+    if (emailMessage || passwordMessage || confirmMessage) return
 
-    setBusy('email')
+    setBusy(mode)
     setError('')
     try {
-      const data = await login(value, password)
+      const data =
+        mode === 'register'
+          ? await register(value, password, fullName.trim())
+          : await login(value, password)
       push(`Добро пожаловать, ${data.user.full_name || value}`, 'success')
       navigate(from, { replace: true })
     } catch (failure) {
@@ -149,19 +151,11 @@ export function Login() {
     }
   }
 
-  const handleDemo = async (role: Role) => {
-    setBusy(role)
-    setError('')
-    try {
-      const data = await loginDemo(role)
-      push(`Добро пожаловать, ${data.user.full_name}`, 'success')
-      navigate(from, { replace: true })
-    } catch (failure) {
-      setError(formatApiError(failure))
-    } finally {
-      setBusy(null)
-    }
-  }
+  const title = mode === 'login' ? 'Вход в личный кабинет' : 'Регистрация'
+  const subtitle =
+    mode === 'login'
+      ? 'Войдите по почте и паролю или через Google и Telegram.'
+      : 'Аккаунт создаётся сразу. После входа выберите роль в профиле.'
 
   return (
     <div className="auth-page">
@@ -177,21 +171,60 @@ export function Login() {
         </Link>
 
         <div className="auth-copy">
-          <h1>Вход в личный кабинет</h1>
-          <p>
-            Оформите заказ на печать, передайте свою катушку или найдите моделиста. Регистрация не
-            нужна: аккаунт создаётся при первом входе.
-          </p>
+          <h1>{title}</h1>
+          <p>{subtitle}</p>
         </div>
 
         {error ? (
-          <div className="auth-error">
+          <div className="auth-error" role="alert">
             <AlertIcon size={18} />
             <span>{error}</span>
           </div>
         ) : null}
 
-        <form className="auth-form" onSubmit={handleCredentials} noValidate>
+        <div className="auth-tabs" role="tablist" aria-label="Вход или регистрация">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'login'}
+            className={`auth-tab${mode === 'login' ? ' is-active' : ''}`}
+            onClick={() => switchMode('login')}
+            disabled={busy !== null}
+          >
+            Вход
+          </button>
+          {registrationEnabled ? (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'register'}
+              className={`auth-tab${mode === 'register' ? ' is-active' : ''}`}
+              onClick={() => switchMode('register')}
+              disabled={busy !== null}
+            >
+              Регистрация
+            </button>
+          ) : null}
+        </div>
+
+        <form className="auth-form" onSubmit={handleSubmit} noValidate>
+          {mode === 'register' ? (
+            <div className="field">
+              <label htmlFor="auth-name">Имя</label>
+              <input
+                id="auth-name"
+                className="input"
+                type="text"
+                name="name"
+                autoComplete="name"
+                placeholder="Как к вам обращаться"
+                maxLength={120}
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+              />
+            </div>
+          ) : null}
+
           <div className="field">
             <label htmlFor="auth-email">Почта</label>
             <input
@@ -199,7 +232,7 @@ export function Login() {
               className={`input${emailError ? ' is-invalid' : ''}`}
               type="email"
               name="email"
-              autoComplete="email"
+              autoComplete="username"
               placeholder="student@example.com"
               value={email}
               onChange={(event) => {
@@ -223,7 +256,7 @@ export function Login() {
               className={`input${passwordError ? ' is-invalid' : ''}`}
               type="password"
               name="password"
-              autoComplete="current-password"
+              autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
               value={password}
               onChange={(event) => {
                 setPassword(event.target.value)
@@ -239,45 +272,50 @@ export function Login() {
             ) : null}
           </div>
 
+          {mode === 'register' ? (
+            <>
+              <div className="field">
+                <label htmlFor="auth-password-confirm">Повторите пароль</label>
+                <input
+                  id="auth-password-confirm"
+                  className={`input${confirmError ? ' is-invalid' : ''}`}
+                  type="password"
+                  name="password-confirm"
+                  autoComplete="new-password"
+                  value={passwordConfirm}
+                  onChange={(event) => {
+                    setPasswordConfirm(event.target.value)
+                    if (confirmError) setConfirmError('')
+                  }}
+                  aria-invalid={confirmError ? true : undefined}
+                  aria-describedby={confirmError ? 'auth-password-confirm-error' : undefined}
+                />
+                {confirmError ? (
+                  <span className="field-error" id="auth-password-confirm-error">
+                    {confirmError}
+                  </span>
+                ) : null}
+              </div>
+              <p className="auth-note">
+                Не короче {minPasswordLength} символов: строчная и заглавная буквы, цифра и
+                специальный символ.
+              </p>
+            </>
+          ) : null}
+
           <button type="submit" className="btn btn-primary btn-block" disabled={busy !== null}>
-            {busy === 'email' ? <span className="spinner spinner-light" /> : null}
-            Войти
+            {busy === mode ? <span className="spinner spinner-light" /> : null}
+            {mode === 'login' ? 'Войти' : 'Зарегистрироваться'}
           </button>
 
-          <p className="auth-note">
-            Пароль не сверяется, достаточно непустого. Почта проверяется по формату, аккаунт
-            создаётся при первом входе.
-          </p>
-        </form>
-
-        <div className="auth-divider">
-          <span>или демо-вход</span>
-        </div>
-
-        <div className="demo-block">
-          <div className="demo-grid demo-grid-five">
-            {DEMO_ROLES.map(({ role, title, text, icon: Icon }) => (
-              <button
-                key={role}
-                type="button"
-                className="demo-card"
-                onClick={() => void handleDemo(role)}
-                disabled={busy !== null || config?.demo_mode === false}
-              >
-                <span className="demo-icon">
-                  {busy === role ? <span className="spinner" /> : <Icon size={20} />}
-                </span>
-                <span className="demo-copy">
-                  <strong>{title}</strong>
-                  <small>{text}</small>
-                </span>
-              </button>
-            ))}
-          </div>
-          {config && !config.demo_mode ? (
-            <p className="hint">Демо-вход отключён администратором.</p>
+          {mode === 'login' ? (
+            <p className="auth-note">
+              {registrationEnabled
+                ? 'Нет аккаунта? Перейдите на вкладку «Регистрация».'
+                : 'Регистрация новых пользователей отключена администратором.'}
+            </p>
           ) : null}
-        </div>
+        </form>
 
         {config?.google_enabled || config?.telegram_bot_username ? (
           <>
@@ -302,8 +340,8 @@ export function Login() {
           </>
         ) : config ? (
           <p className="hint">
-            Google и Telegram подключаются через переменные окружения (см. <code>.env.example</code>). В
-            прототипе доступен демо-вход.
+            Вход через Google и Telegram подключается переменными окружения (см.{' '}
+            <code>.env.example</code>). Почта и пароль работают всегда.
           </p>
         ) : null}
 
@@ -336,7 +374,7 @@ export function Login() {
               <CheckIcon size={17} /> Моделисты с контактами для связи
             </li>
           </ul>
-          <p>Внутренний прототип. Данные видны администраторам сервиса.</p>
+          <p>Внутренний сервис. Данные видны администраторам сервиса.</p>
         </div>
       </aside>
     </div>

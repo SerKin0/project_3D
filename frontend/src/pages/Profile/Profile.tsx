@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { formatApiError, usersApi } from '../../api/client'
+import { authApi, formatApiError, usersApi } from '../../api/client'
 import { useAuth, initials } from '../../context/AuthContext'
 import { ROLE_LABELS, formatDate, plural, roleLabel } from '../../data/labels'
 import { findSoftware } from '../../data/software'
@@ -44,6 +44,10 @@ export function Profile() {
   const [saving, setSaving] = useState(false)
   const [logoutOpen, setLogoutOpen] = useState(false)
   const [loggingOut, setLoggingOut] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [passwordSaving, setPasswordSaving] = useState(false)
 
   const roles = me?.user.roles ?? []
   const isModeler = selectedRoles.includes('modeler')
@@ -113,6 +117,29 @@ export function Profile() {
       push(formatApiError(failure), 'error')
     } finally {
       setSaving(false)
+    }
+  }
+
+  const savePassword = async () => {
+    if (newPassword !== confirmPassword) {
+      push('Новые пароли не совпадают', 'error')
+      return
+    }
+    if (newPassword.length < 12) {
+      push('Пароль должен быть не короче 12 символов', 'error')
+      return
+    }
+    setPasswordSaving(true)
+    try {
+      await authApi.changePassword(currentPassword, newPassword)
+      setCurrentPassword('')
+      setNewPassword('')
+      setConfirmPassword('')
+      push('Пароль изменён. Остальные устройства вышли из аккаунта', 'success')
+    } catch (failure) {
+      push(formatApiError(failure), 'error')
+    } finally {
+      setPasswordSaving(false)
     }
   }
 
@@ -329,6 +356,69 @@ export function Profile() {
               </button>
             </div>
           </section>
+
+          {me.user.email ? (
+            <section className="card profile-card">
+              <h2>Пароль</h2>
+              <p className="hint">
+                {me.user.has_password
+                  ? 'После смены пароля все остальные сессии будут завершены.'
+                  : 'Пароль не задан: вход выполняется через Google или Telegram. Задайте пароль, чтобы входить по почте.'}
+              </p>
+              <div className="profile-form">
+                {me.user.has_password ? (
+                  <div className="field">
+                    <label htmlFor="profile-current-password">Текущий пароль</label>
+                    <input
+                      id="profile-current-password"
+                      className="input"
+                      type="password"
+                      autoComplete="current-password"
+                      value={currentPassword}
+                      onChange={(event) => setCurrentPassword(event.target.value)}
+                    />
+                  </div>
+                ) : null}
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="profile-new-password">Новый пароль</label>
+                    <input
+                      id="profile-new-password"
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      value={newPassword}
+                      onChange={(event) => setNewPassword(event.target.value)}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="profile-confirm-password">Повторите пароль</label>
+                    <input
+                      id="profile-confirm-password"
+                      className="input"
+                      type="password"
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(event) => setConfirmPassword(event.target.value)}
+                    />
+                  </div>
+                </div>
+                <span className="hint">
+                  Не короче 12 символов: строчная и заглавная буквы, цифра и специальный
+                  символ.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  onClick={() => void savePassword()}
+                  disabled={passwordSaving}
+                >
+                  {passwordSaving ? <span className="spinner spinner-light" /> : null}
+                  Изменить пароль
+                </button>
+              </div>
+            </section>
+          ) : null}
         </div>
 
         <aside className="profile-side">

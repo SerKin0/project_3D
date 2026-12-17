@@ -1,5 +1,7 @@
 """Google OAuth 2.0 (Authorization Code) без сторонних SDK."""
 
+import hmac
+import secrets
 from urllib.parse import urlencode
 
 import httpx
@@ -10,6 +12,8 @@ from app.config import settings
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+STATE_COOKIE_NAME = "print3d_oauth_state"
+STATE_MAX_AGE = 600
 
 _state_serializer = URLSafeTimedSerializer(settings.secret_key, salt="google-oauth-state")
 
@@ -18,18 +22,24 @@ def redirect_uri() -> str:
     return f"{settings.public_url.rstrip('/')}/api/auth/google/callback"
 
 
-def make_state() -> str:
-    return _state_serializer.dumps({"purpose": "google-login"})
+def make_state() -> tuple[str, str]:
+    """Вернуть подписанный state и nonce для привязки к браузеру через cookie."""
+    nonce = secrets.token_urlsafe(24)
+    state = _state_serializer.dumps({"purpose": "google-login", "nonce": nonce})
+    return state, nonce
 
 
-def verify_state(state: str | None) -> bool:
-    if not state:
+def verify_state(state: str | None, nonce: str | None) -> bool:
+    if not state or not nonce:
         return False
     try:
-        data = _state_serializer.loads(state, max_age=900)
+        data = _state_serializer.loads(state, max_age=STATE_MAX_AGE)
     except (BadSignature, SignatureExpired):
         return False
-    return isinstance(data, dict) and data.get("purpose") == "google-login"
+    if not isinstance(data, dict) or data.get("purpose") != "google-login":
+        return False
+    expected = data.get("nonce")
+    return isinstance(expected, str) and hmac.compare_digest(expected, nonce)
 
 
 def build_auth_url(state: str) -> str:

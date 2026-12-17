@@ -27,6 +27,9 @@ from app.modules.users.controller import modelers_router
 from app.modules.users.controller import router as users_router
 from app.modules.workshop.controller import router as workshop_router
 from app.rpc import dispatcher
+from app.security import csrf
+
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 @asynccontextmanager
@@ -48,12 +51,42 @@ def create_app() -> FastAPI:
         openapi_url="/api/openapi.json",
     )
 
+    @application.middleware("http")
+    async def security_middleware(request: Request, call_next):
+        path = request.url.path
+        is_api = path.startswith("/api")
+        token = csrf.current_token(request)
+        if is_api and request.method.upper() in _UNSAFE_METHODS:
+            if not csrf.request_matches(request):
+                return JSONResponse(
+                    status_code=403,
+                    content={"detail": "CSRF-токен отсутствует или неверен"},
+                )
+        response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault(
+            "Permissions-Policy", "geolocation=(), microphone=(), camera=()"
+        )
+        if is_api:
+            response.headers.setdefault("Cache-Control", "no-store")
+        if settings.cookie_secure:
+            response.headers.setdefault(
+                "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+            )
+        if token is None:
+            csrf.set_csrf_cookie(response)
+        return response
+
+    # CORS добавляется последним, чтобы быть внешним слоем и добавлять
+    # заголовки даже к ответам CSRF-мидлвари.
     application.add_middleware(
         CORSMiddleware,
         allow_origins=settings.cors_origin_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "X-CSRF-Token"],
     )
 
     api = APIRouter(prefix="/api")

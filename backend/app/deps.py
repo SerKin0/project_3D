@@ -7,16 +7,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.connection import get_db
 from app.modules.users.orm import User
-from app.security.session import COOKIE_NAME, read_session_value
+from app.security.session import COOKIE_NAME, resolve_session
 
 
 async def get_optional_user(
     request: Request, db: AsyncSession = Depends(get_db)
 ) -> User | None:
-    user_id = read_session_value(request.cookies.get(COOKIE_NAME))
-    if user_id is None:
+    session = await resolve_session(db, request.cookies.get(COOKIE_NAME))
+    if session is None:
         return None
-    user = await db.get(User, user_id)
+    user = await db.get(User, session.user_id)
     if user is None or not user.is_active:
         return None
     return user

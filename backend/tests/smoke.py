@@ -13,6 +13,7 @@ import io
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import zipfile
 import zlib
@@ -22,7 +23,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 os.environ.setdefault("DATABASE_URL", "sqlite+aiosqlite:///./smoke.db")
 os.environ.setdefault("UPLOAD_DIR", "./smoke_uploads")
-os.environ.setdefault("DEMO_MODE", "true")
+
+TEST_PASSWORD = "Smoke-Pass-2026!"
+ADMIN_EMAIL = "admin@example.com"
+ADMIN_PASSWORD = "Smoke-Root-2026!"
+ACCOUNTS = {
+    "student": ("student@example.com", "Smoke Student"),
+    "printer": ("printer@example.com", "Smoke Printer"),
+    "modeler": ("modeler@example.com", "Smoke Modeler"),
+    "staff": ("staff@example.com", "Smoke Staff"),
+    "mail_student": ("mail.student@example.com", "Mail Student"),
+}
 
 for suffix in ("", "-wal", "-shm"):
     Path(f"smoke.db{suffix}").unlink(missing_ok=True)
@@ -248,10 +259,96 @@ def make_png(width: int = 140, height: int = 110) -> bytes:
     )
 
 
-with TestClient(app) as client:
+class CsrfClient:
+    """TestClient с автоматическим CSRF-заголовком для изменяющих запросов."""
+
+    def __init__(self, client: TestClient) -> None:
+        self._client = client
+
+    def _token(self) -> str:
+        token = self._client.cookies.get("print3d_csrf")
+        if not token:
+            self._client.get("/api/auth/config")
+            token = self._client.cookies.get("print3d_csrf")
+        return token or ""
+
+    def request(self, method: str, url: str, **kwargs):
+        if method.upper() in {"POST", "PUT", "PATCH", "DELETE"}:
+            headers = dict(kwargs.pop("headers", {}) or {})
+            headers.setdefault("X-CSRF-Token", self._token())
+            kwargs["headers"] = headers
+        return self._client.request(method, url, **kwargs)
+
+    def get(self, url: str, **kwargs):
+        return self.request("GET", url, **kwargs)
+
+    def post(self, url: str, **kwargs):
+        return self.request("POST", url, **kwargs)
+
+    def patch(self, url: str, **kwargs):
+        return self.request("PATCH", url, **kwargs)
+
+    def delete(self, url: str, **kwargs):
+        return self.request("DELETE", url, **kwargs)
+
+
+def prepare_admin() -> None:
+    """Создать администратора штатным скриптом: демо-входа больше нет."""
+    env = os.environ.copy()
+    env["ADMIN_PASSWORD"] = ADMIN_PASSWORD
+    subprocess.run(
+        [
+            sys.executable,
+            "scripts/create_admin.py",
+            "--email",
+            ADMIN_EMAIL,
+            "--name",
+            "Smoke Admin",
+        ],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        check=True,
+    )
+
+
+def login_as(account: str):
+    email, _ = ACCOUNTS[account]
+    return check(
+        client.post("/api/auth/login", json={"email": email, "password": TEST_PASSWORD}),
+        label=f"login {account}",
+    )
+
+
+def register_account(account: str, roles: list[str] | None = None):
+    email, name = ACCOUNTS[account]
+    data = check(
+        client.post(
+            "/api/auth/register",
+            json={"email": email, "password": TEST_PASSWORD, "full_name": name},
+        ),
+        201,
+        f"register {account}",
+    )
+    if roles:
+        check(
+            client.patch("/api/users/me", json={"full_name": name, "roles": roles}),
+            label=f"roles {account}",
+        )
+    return data
+
+
+prepare_admin()
+
+with TestClient(app) as raw_client:
+    client = CsrfClient(raw_client)
     check(client.get("/api/health"), label="health")
 
-    # Вход по почте и паролю: сверяется только формат почты.
+    # CSRF: POST без заголовка отклоняется.
+    check(raw_client.post("/api/auth/logout"), 403, "csrf header required")
+    # Демо-эндпоинт удалён.
+    check(client.post("/api/auth/demo", json={"role": "admin"}), 404, "demo login removed")
+
+    # Вход по почте и паролю: формат и политика проверяются на сервере.
     check(
         client.post("/api/auth/login", json={"email": "student", "password": "1234"}),
         422,
@@ -260,26 +357,64 @@ with TestClient(app) as client:
     check(
         client.post(
             "/api/auth/login",
-            json={"email": "mail.student@example.com", "password": "   "},
+            json={"email": "mail.student@example.com", "password": ""},
         ),
         422,
         "login rejects empty password",
     )
+    check(
+        client.post(
+            "/api/auth/register",
+            json={"email": "weak@example.com", "password": "password123"},
+        ),
+        422,
+        "register rejects weak password",
+    )
+
     mail_student = check(
         client.post(
-            "/api/auth/login",
-            json={"email": " Mail.Student@Example.COM ", "password": "1234"},
+            "/api/auth/register",
+            json={
+                "email": " Mail.Student@Example.COM ",
+                "password": TEST_PASSWORD,
+                "full_name": "Mail Student",
+            },
         ),
-        label="login by email",
+        201,
+        "register by email",
     )
     assert mail_student["user"]["email"] == "mail.student@example.com", mail_student
     assert mail_student["user"]["roles"] == ["guest"], mail_student
     assert mail_student["user"]["role"] == "guest", mail_student
+    assert mail_student["user"]["has_password"] is True, mail_student
     assert "balance_rub" not in mail_student, mail_student
     print("  email login:", mail_student["user"]["email"])
     check(client.post("/api/auth/logout"), label="logout after email login")
+    check(
+        client.post(
+            "/api/auth/login",
+            json={"email": "mail.student@example.com", "password": "Wrong-Pass-2026!"},
+        ),
+        401,
+        "login rejects wrong password",
+    )
+    mail_student = check(
+        client.post(
+            "/api/auth/login",
+            json={"email": "mail.student@example.com", "password": TEST_PASSWORD},
+        ),
+        label="login by password",
+    )
+    assert mail_student["user"]["email"] == "mail.student@example.com", mail_student
+    check(client.post("/api/auth/logout"), label="logout after password login")
 
-    student = check(client.post("/api/auth/demo", json={"role": "student"}), label="demo student")
+    # Регистрация основных ролей (роли обычные пользователи выбирают сами).
+    register_account("student", ["student"])
+    register_account("printer", ["printer"])
+    register_account("modeler", ["modeler"])
+    register_account("staff", ["staff"])
+
+    student = login_as("student")
     assert "balance_rub" not in student, student
     print("  roles:", student["user"]["roles"])
 
@@ -356,9 +491,7 @@ with TestClient(app) as client:
     print("  spool:", spool["id"], spool["status"], spool["value_rub"])
 
     # Printer accepts spool and order.
-    printer_me = check(
-        client.post("/api/auth/demo", json={"role": "printer"}), label="demo printer"
-    )
+    printer_me = login_as("printer")
     print("  printer roles:", printer_me["user"]["roles"])
 
     printer_preview = client.get(f"/api/files/{record['id']}/preview")
@@ -368,7 +501,18 @@ with TestClient(app) as client:
 
     # Библиотека печатника и общая палитра.
     library = check(client.get("/api/workshop/materials"), label="printer library")
-    assert len(library["items"]) >= 10, library
+    assert library["items"] == [], library
+    # Постоянные цвета PLA: без них отсутствие ограничений на полке разрешало
+    # бы любой цвет каталога, и тест недоступного цвета был бы бессмысленным.
+    for color_code in ("black", "white"):
+        check(
+            client.post(
+                "/api/workshop/materials",
+                json={"material": "PLA", "color_code": color_code},
+            ),
+            201,
+            f"add base library color {color_code}",
+        )
     added_color = check(
         client.post(
             "/api/workshop/materials",
@@ -438,7 +582,7 @@ with TestClient(app) as client:
         print("  archive:", zf.namelist())
 
     # Back to student: own spool order should waive material cost.
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="demo student again")
+    login_as("student")
     upload2 = check(
         client.post("/api/files", files={"file": ("cube2.stl", CUBE_STL.encode(), "model/stl")}),
         201,
@@ -477,7 +621,7 @@ with TestClient(app) as client:
     print("  spool remaining:", mine[0]["remaining_g"])
 
     # Печатник принимает заказ из катушки заказчика: списывается только работа.
-    check(client.post("/api/auth/demo", json={"role": "printer"}), label="printer accepts spool order")
+    login_as("printer")
     accepted2 = check(
         client.post(
             f"/api/workshop/orders/{order2['id']}/accept",
@@ -491,21 +635,27 @@ with TestClient(app) as client:
         client.post(f"/api/workshop/orders/{order2['id']}/finish", json={"comment": "Готово"}),
         label="finish spool order",
     )
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student after spool order")
+    login_as("student")
     spool_after_print = check(client.get("/api/spools"), label="spool after print")
     print("  spool remaining after print:", spool_after_print[0]["remaining_g"])
     assert spool_after_print[0]["remaining_g"] == mine[0]["remaining_g"], spool_after_print
 
     # Modeler page
-    check(client.post("/api/auth/demo", json={"role": "modeler"}), label="demo modeler")
+    login_as("modeler")
     modelers = check(client.get("/api/modelers"), label="modelers")
     print("  modelers:", [(m["full_name"], m["telegram"], m["specialties"]) for m in modelers])
 
     # Staff login stays available without a starting balance.
-    check(client.post("/api/auth/demo", json={"role": "staff"}), label="demo staff")
+    login_as("staff")
 
     # Admin: roles, materials, stats
-    check(client.post("/api/auth/demo", json={"role": "admin"}), label="demo admin")
+    check(
+        client.post(
+            "/api/auth/login",
+            json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        ),
+        label="login admin",
+    )
     stats = check(client.get("/api/admin/stats"), label="admin stats")
     print("  stats:", stats["total"], "orders")
     assert "balance_total_rub" not in stats, stats
@@ -526,7 +676,7 @@ with TestClient(app) as client:
     )
 
     # --- Пользователь сам выбирает роли: обычные сразу, админ — через заявку ---
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student role request")
+    login_as("student")
     requested_roles = check(
         client.patch(
             "/api/users/me",
@@ -539,10 +689,16 @@ with TestClient(app) as client:
     )
     assert requested_roles["user"]["roles"] == ["student", "staff", "modeler", "printer"], requested_roles
     assert requested_roles["user"]["requested_roles"] == ["admin"], requested_roles
-    check(client.post("/api/auth/demo", json={"role": "admin"}), label="admin role approval")
+    check(
+        client.post(
+            "/api/auth/login",
+            json={"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD},
+        ),
+        label="admin role approval",
+    )
     pending_users = check(client.get("/api/admin/users"), label="admin users with role request")
     pending_student = next(
-        item for item in pending_users["items"] if item["user"]["email"] == "student@demo.local"
+        item for item in pending_users["items"] if item["user"]["email"] == "student@example.com"
     )
     assert pending_student["user"]["requested_roles"] == ["admin"], pending_student
     approved_student = check(
@@ -568,12 +724,12 @@ with TestClient(app) as client:
     )
     assert owned_printer["owner_id"] == approved_student["user"]["id"], owned_printer
     assert owned_printer["owner_name"] == approved_student["user"]["full_name"], owned_printer
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student checks own printers")
+    login_as("student")
     my_printers = check(client.get("/api/printers/mine"), label="my printers")
     assert any(item["id"] == owned_printer["id"] for item in my_printers), my_printers
 
     # --- Отказ печатника с причиной ---
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student for decline")
+    login_as("student")
     upload3 = check(
         client.post("/api/files", files={"file": ("cube3.stl", CUBE_STL.encode(), "model/stl")}),
         201,
@@ -595,7 +751,7 @@ with TestClient(app) as client:
         201,
         "create order 3",
     )
-    check(client.post("/api/auth/demo", json={"role": "printer"}), label="printer for decline")
+    login_as("printer")
     declined = check(
         client.post(
             f"/api/workshop/orders/{order3['id']}/decline",
@@ -606,7 +762,7 @@ with TestClient(app) as client:
     assert declined["status"] == "rejected" and declined["decline_reason"] == "too_complex", declined
 
     # --- Катушка со сдачей мастерской и пополнение склада ---
-    check(client.post("/api/auth/demo", json={"role": "student"}), label="student before spool exchange")
+    login_as("student")
     before_payload = check(client.get("/api/materials"), label="stock before")
     before_materials = {item["code"]: item for item in before_payload["materials"]}
     spool2 = check(
@@ -617,7 +773,7 @@ with TestClient(app) as client:
         201,
         "spool exchange offer",
     )
-    check(client.post("/api/auth/demo", json={"role": "printer"}), label="printer accepts spool")
+    login_as("printer")
     accepted_spool = check(
         client.post(f"/api/workshop/spools/{spool2['id']}/accept"),
         label="accept exchange spool",
@@ -640,14 +796,14 @@ with TestClient(app) as client:
     assert after_materials["PLA"]["stock_g"] == before_materials["PLA"]["stock_g"] + 500
 
     # --- Профиль моделиста и публичная страница ---
-    check(client.post("/api/auth/demo", json={"role": "modeler"}), label="modeler profile")
+    login_as("modeler")
     updated_me = check(
         client.patch(
             "/api/users/me",
             json={
-                "full_name": "Демо-моделист",
-                "contact_email": "modeler@demo.local",
-                "contact_telegram": "demo_modeler",
+                "full_name": "Smoke Modeler",
+                "contact_email": "modeler@example.com",
+                "contact_telegram": "smoke_modeler",
                 "modeler_bio": "CAD и Blender, печать прототипов.",
                 "modeler_specialties": ["CAD", "Blender", "Реверс-инжиниринг"],
                 "portfolio_url": "https://example.com/portfolio",
@@ -657,14 +813,17 @@ with TestClient(app) as client:
     )
     assert updated_me["user"]["portfolio_url"] == "https://example.com/portfolio", updated_me
     public_modelers = check(client.get("/api/modelers"), label="public modelers")
-    assert public_modelers and public_modelers[0]["telegram"] == "demo_modeler", public_modelers
-    print("  modeler contacts:", public_modelers[0]["telegram"], public_modelers[0]["email"])
+    public_modeler = next(
+        (item for item in public_modelers if item["email"] == "modeler@example.com"), None
+    )
+    assert public_modeler and public_modeler["telegram"] == "smoke_modeler", public_modelers
+    print("  modeler contacts:", public_modeler["telegram"], public_modeler["email"])
 
     # --- Заявка от роли студента, вошедшего по почте ---
     check(
         client.post(
             "/api/auth/login",
-            json={"email": "mail.student@example.com", "password": "1234"},
+            json={"email": "mail.student@example.com", "password": TEST_PASSWORD},
         ),
         label="student login for order",
     )

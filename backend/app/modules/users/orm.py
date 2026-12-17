@@ -65,6 +65,15 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(255), default="")
     avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
 
+    # Локальный пароль (scrypt) и подтверждение почты. Пользователь может
+    # входить только через OAuth/Telegram — тогда password_hash пустой.
+    password_hash: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    password_changed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
     # Главная роль хранится для совместимости и сортировки; полный набор — в roles.
     role: Mapped[str] = mapped_column(String(20), default=ROLE_GUEST, index=True)
     roles: Mapped[list] = mapped_column(JSON, default=lambda: list(DEFAULT_ROLES))
@@ -86,6 +95,10 @@ class User(Base):
         if code == self.role:
             return True
         return code in (self.roles or [])
+
+    @property
+    def has_password(self) -> bool:
+        return bool(self.password_hash)
 
     @property
     def is_admin(self) -> bool:

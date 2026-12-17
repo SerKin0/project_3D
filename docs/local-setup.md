@@ -53,8 +53,17 @@ pnpm dev
 
 ### 1.3. Вход
 
-На http://localhost:5173/login при `DEMO_MODE=true` доступны демо-роли:
-студент, сотрудник, 3D-моделист, печатник, администратор.
+На http://localhost:5173/login зарегистрируйтесь по почте и паролю (от 12
+символов: строчная и заглавная буквы, цифра и специальный символ). Демо-входа
+нет.
+
+Первый администратор создаётся после запуска backend:
+
+```powershell
+cd backend
+$env:ADMIN_PASSWORD = "длинный-случайный-пароль"
+..\.venv\Scripts\python.exe scripts\create_admin.py --email admin@example.com
+```
 
 Остановка — `Ctrl+C` в каждом терминале.
 

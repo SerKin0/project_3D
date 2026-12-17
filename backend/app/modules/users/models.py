@@ -24,6 +24,7 @@ class UserOut(BaseModel):
     modeler_bio: str = ""
     modeler_specialties: list[str] = Field(default_factory=list)
     portfolio_url: str | None = None
+    has_password: bool = False
     is_active: bool
     created_at: datetime
 

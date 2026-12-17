@@ -13,29 +13,6 @@ MATERIAL_ORDER = {code: index for index, code in enumerate(pricing.MATERIALS)}
 COLOR_ORDER = {color["code"]: index for index, color in enumerate(pricing.COLORS)}
 COLOR_BY_CODE = {color["code"]: color for color in pricing.COLORS}
 
-# Небольшая стартовая полка для демо-печатника: интерфейс сразу показывает
-# живую палитру, а не пустое состояние.
-DEMO_LIBRARY: tuple[tuple[str, str], ...] = (
-    ("PLA", "black"),
-    ("PLA", "white"),
-    ("PLA", "gray"),
-    ("PLA", "red"),
-    ("PLA", "blue"),
-    ("PLA_PLUS", "black"),
-    ("PLA_PLUS", "white"),
-    ("SILK_PLA", "gold"),
-    ("SILK_PLA", "silver"),
-    ("PETG", "black"),
-    ("PETG", "transparent"),
-    ("PETG", "blue"),
-    ("PETG", "red"),
-    ("ABS", "black"),
-    ("ABS", "white"),
-    ("TPU", "black"),
-    ("TPU", "red"),
-)
-
-
 def _stock_status(stock_g: int) -> str:
     if stock_g <= 0:
         return "out"
@@ -314,32 +291,6 @@ async def color_available(db: AsyncSession, material: str, color_code: str) -> b
         .all()
     )
     return not codes or color_code in codes
-
-
-async def seed_demo_library(db: AsyncSession, owner_id: int) -> None:
-    count = (
-        await db.execute(
-            select(func.count())
-            .select_from(PrinterMaterial)
-            .where(PrinterMaterial.owner_id == owner_id)
-        )
-    ).scalar_one()
-    if count:
-        return
-    for material, color_code in DEMO_LIBRARY:
-        color = COLOR_BY_CODE.get(color_code)
-        if color is None:
-            continue
-        db.add(
-            PrinterMaterial(
-                owner_id=owner_id,
-                material=material,
-                color_code=color_code,
-                color_label=color["label"],
-                color_hex=color["hex"],
-            )
-        )
-    await db.commit()
 
 
 def catalog_payload(

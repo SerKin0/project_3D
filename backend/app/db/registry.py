@@ -4,6 +4,7 @@
 из неподключённых модулей не попадут в метаданные.
 """
 
+from app.modules.auth import orm as auth_orm  # noqa: F401
 from app.modules.files import orm as files_orm  # noqa: F401
 from app.modules.materials import orm as materials_orm  # noqa: F401
 from app.modules.orders import orm as orders_orm  # noqa: F401

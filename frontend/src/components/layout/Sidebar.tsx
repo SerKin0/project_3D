@@ -103,7 +103,7 @@ export function Sidebar({ open, onClose }: { open: boolean; onClose: () => void 
       ) : (
         <div className="sidebar-guest">
           <strong>Войдите, чтобы заказать печать</strong>
-          <p>Быстрый вход через Google, Telegram или демо-роль.</p>
+          <p>Войдите по почте и паролю или через Google и Telegram.</p>
           <Link to="/login" className="btn btn-primary btn-sm btn-block" onClick={onClose}>
             Войти
           </Link>

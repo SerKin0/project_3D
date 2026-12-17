@@ -1,8 +1,10 @@
 API
 ===
 
-Базовый префикс — ``/api``. Аутентификация — cookie-сессия; браузер отправляет
-её автоматически. Swagger: ``/api/docs``. Ошибки приходят в виде
+Базовый префикс — ``/api``. Аутентификация — серверная cookie-сессия; браузер
+отправляет её автоматически. Любой изменяющий запрос (``POST``, ``PATCH``,
+``DELETE``) требует заголовок ``X-CSRF-Token`` со значением cookie
+``print3d_csrf``. Swagger: ``/api/docs``. Ошибки приходят в виде
 ``{"detail": "..."}``; коды — обычные HTTP.
 
 Авторизация
@@ -17,16 +19,22 @@ API
      - Назначение
    * - ``GET /auth/config``
      - публично
-     - демо-режим, OAuth.
-   * - ``POST /auth/demo``
+     - доступность регистрации, OAuth и минимальная длина пароля.
+   * - ``POST /auth/register``
      - публично
-     - демо-вход ``{"role": "student|staff|modeler|printer|admin"}``.
+     - регистрация ``{"email", "password", "full_name"}``; cookie-сессия.
+   * - ``POST /auth/login``
+     - публично
+     - вход ``{"email", "password"}``; cookie-сессия.
+   * - ``POST /auth/password``
+     - вход
+     - смена пароля; остальные сессии отзываются.
    * - ``GET /auth/google/start``
      - публично
-     - редирект в Google.
+     - редирект в Google; state привязан к cookie браузера.
    * - ``GET /auth/google/callback``
      - публично
-     - обмен кода, cookie-сессия.
+     - обмен кода, проверка ``email_verified``, cookie-сессия.
    * - ``POST /auth/telegram``
      - публично
      - проверка подписи Telegram, cookie-сессия.
@@ -35,7 +43,7 @@ API
      - ``{ user, stats }``.
    * - ``POST /auth/logout``
      - вход
-     - удалить cookie.
+     - отозвать сессию в БД и удалить cookie.
 
 Пользователи и моделисты
 ------------------------
@@ -62,9 +70,9 @@ API
 .. code-block:: json
 
    {
-     "full_name": "Демо-моделист",
-     "contact_email": "modeler@demo.local",
-     "contact_telegram": "demo_modeler",
+     "full_name": "Иван Моделист",
+     "contact_email": "modeler@example.com",
+     "contact_telegram": "modeler_nngu",
      "modeler_bio": "CAD и Blender, печать прототипов.",
      "modeler_specialties": ["CAD", "Blender", "Реверс-инжиниринг"],
      "portfolio_url": "https://example.com/portfolio"
